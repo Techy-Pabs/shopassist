@@ -163,10 +163,9 @@ def stats(db: Session, range_name: str) -> dict:
         select(
             func.count().filter(Conversation.created_at >= since),
             func.count().filter(Conversation.created_at < since),
-            func.count().filter(Conversation.created_at >= since, User.is_guest),
+            func.count().filter(Conversation.created_at >= since, Conversation.started_as_guest),
         )
         .select_from(Conversation)
-        .join(User, User.id == Conversation.user_id)
         .where(Conversation.created_at >= previous_since, Conversation.created_at < until)
     ).one()
 

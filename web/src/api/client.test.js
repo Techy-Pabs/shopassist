@@ -66,6 +66,28 @@ describe('API client', () => {
     expect(onSessionEnded).not.toHaveBeenCalled()
   })
 
+  it("claiming a guest's chats sends the account's token given, not the session's, and the guest token in the body", async () => {
+    const { api, fetch } = client({ 'POST /auth/claim-guest': { status: 200, body: { moved: 2 } } }, 'guest-token')
+
+    const result = await api.claimGuest('account-token', 'guest-token')
+
+    expect(result).toEqual({ ok: true, status: 200, data: { moved: 2 } })
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer account-token')
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ guest_token: 'guest-token' })
+  })
+
+  it("a 401 from claiming a guest's chats is about the guest token: it never ends the session", async () => {
+    // Even when the account's token is already the session's
+    const { api, onSessionEnded } = client({
+      'POST /auth/claim-guest': { status: 401, body: { detail: "That guest chat can't be moved to your account.", code: 'guest_token_invalid' } },
+    }, 'account-token')
+
+    const result = await api.claimGuest('account-token', 'guest-token')
+
+    expect(result).toMatchObject({ ok: false, kind: 'unauthorized', status: 401, code: 'guest_token_invalid' })
+    expect(onSessionEnded).not.toHaveBeenCalled()
+  })
+
   it('turns 422 details into messages per field', async () => {
     const { api } = client({
       'POST /auth/register': {

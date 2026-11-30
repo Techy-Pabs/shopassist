@@ -370,7 +370,7 @@ def earlier_guest_questions(client, guest, db):
         headers = guest()
         cid = start(client, headers)
         for when in times:
-            db.add(Message(conversation_id=cid, role="user", content="Earlier", created_at=when))
+            db.add(Message(conversation_id=cid, role="user", content="Earlier", created_at=when, asked_as_guest=True))
         db.commit()
 
     return _add

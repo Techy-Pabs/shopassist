@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -38,6 +38,10 @@ class Message(Base):
         CheckConstraint("status = 'sent' OR role = 'user'", name="unsent_only_for_questions"),
         # sending_since says when the current attempt started, only while sending
         CheckConstraint("(status = 'sending') = (sending_since IS NOT NULL)", name="sending_since_while_sending"),
+        # Only a customer's question can be a guest's question
+        CheckConstraint("NOT asked_as_guest OR role = 'user'", name="asked_as_guest_only_for_questions"),
+        # The day's guest questions are counted before every guest message
+        Index("ix_messages_guest_questions_created_at", "created_at", postgresql_where="asked_as_guest"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -52,6 +56,10 @@ class Message(Base):
     # "sending" long after that was left by a request that died: it counts as
     # failed, so it can be retried (see app/routers/conversations.py)
     sending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Asked by a guest. Set when the question is saved and never changed, so
+    # it still counts towards the day's guest total after its conversation
+    # moves to an account (POST /auth/claim-guest) or the guest is deleted
+    asked_as_guest: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

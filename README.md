@@ -160,7 +160,7 @@ Visitors don't need an account to try the assistant. They open the chat and ask,
 - **A note beside the chat button.** On a computer, about 2 seconds after the page loads, "Ask our AI assistant" slides in beside the chat button, with a ring that pulses three times and stops. A "1" badge shows with it only when a greeting really is waiting in the chat: when the API says guest chat is on (`GET /auth/guest`), or the visitor is already signed in, and not when the chat would reopen an earlier conversation. With guest chat off, or the API asleep or unreachable, the note shows without the badge. On a phone the homepage's first screen is filled by the hero, so the note waits until its buttons have scrolled away; it never covers the heading or the buttons. The note shows once per visit, and not again once it's dismissed or the chat has been opened. Visitors who ask their device for less motion get no animation at all. Screen readers hear the note once, politely, and focus never moves to it.
 - **The chat starts straight away.** Opening the chat starts a guest chat, with no sign in screen: a greeting, the demo note and suggested questions. The footer shows "Guest chat · 10 questions left" and **Sign in to save your chats**. Guests have no history list.
 - **The limits.** After a guest's last question, or when all guests together reach the day's limit, the chat says so, the message box is disabled, and it offers to create a free account or sign in.
-- **Signing in.** Signing in or creating an account replaces the guest and starts a fresh chat; the guest's chat isn't moved to the account. A question the guest couldn't send waits in the message box.
+- **Signing in.** Signing in or creating an account keeps the guest's chats: all of them move into the account, and the conversation that was open reopens, so the customer carries on where they were. A question the guest couldn't send waits in the message box. If they can't be moved (for example the guest chat had already ended), signing in still works and starts a fresh chat, with no error. See [Keeping the chat when a guest signs in](#keeping-the-chat-when-a-guest-signs-in).
 - **An expired guest.** A guest's sign in lasts 24 hours. After that the chat quietly starts a new guest chat and says the earlier one has ended.
 - **Guest chat off.** With `GUEST_CHAT_ENABLED=false`, or if starting a guest fails, the chat asks visitors to sign in, as it did before guest chat.
 
@@ -172,6 +172,7 @@ Visitors don't need an account to try the assistant. They open the chat and ask,
 | Questions all guests together can ask per day | 15 | `GUEST_DAILY_LIMIT` | `429` `guest_daily_limit_reached`, with `Retry-After` (seconds to midnight in `STORE_TIMEZONE`). Signed in customers aren't affected. |
 | Questions one guest can ask per minute | 5 | `GUEST_MESSAGES_PER_MINUTE` | `429` `guest_too_fast`, with `Retry-After` |
 | Guests one visitor (IP address) can start per hour | 5 | `GUEST_CREATE_PER_HOUR` | `429` `guest_create_limit_reached`, with `Retry-After` |
+| Times one visitor (IP address) can move a guest's chats into an account per minute | 10 | `CLAIM_GUEST_PER_MINUTE` | `429` `claim_guest_limit_reached`, with `Retry-After` |
 
 Why these numbers: the free AI models allow about 50 requests a day, and each message uses two (one to search the knowledge base, one for the reply). 15 guest questions a day is about 30 requests, which leaves room for signed in customers and for testing. To raise a limit, change its setting (on Render, under **Environment**) and let the API restart; no code changes are needed.
 
@@ -179,7 +180,8 @@ How they're counted:
 
 - A guest's questions, and all guests' questions today, are counted from the messages saved in the database, so the counts survive a restart. A question is counted when it's saved, even if the reply then fails; **Try again** after a failed reply doesn't count as another question.
 - Every guest question takes a database lock before it's counted and saved, so two questions sent at the same moment can't both slip under a limit.
-- Only guest **creation** is counted in memory, per IP address, for an hour. That count resets when the API restarts, which is fine on Render's free plan: it runs one instance. Several instances would each keep their own count, so they'd need a shared store such as Redis.
+- A question is marked as a guest's when it's saved (`asked_as_guest`), and the mark never changes. The day's total counts those marks, so a guest's questions still count after they move into an account: signing in can't free up today's guest budget. In the same way the dashboard's "started by guests" count reads `started_as_guest`, set when the conversation is created.
+- Only guest **creation** (per hour) and **claims** (per minute) are counted in memory, per IP address. That count resets when the API restarts, which is fine on Render's free plan: it runs one instance. Several instances would each keep their own count, so they'd need a shared store such as Redis.
 
 ### Which IP address the guest limit uses
 
@@ -189,14 +191,26 @@ On Render a request passes through Cloudflare and then Render's own proxy before
 - **`CF-Connecting-IP` is used.** Cloudflare sets it on every request to a Render web service and overwrites any value the visitor sent (see Render's article [Host PocketBase on Render](https://render.com/articles/host-pocketbase-on-render)).
 - It's trusted **only** when the connection comes from a network in `TRUSTED_PROXY_NETWORKS` (by default the private networks, where Render's proxy is). A connection from anywhere else is identified by its own address, and a `CF-Connecting-IP` header on it is ignored.
 
-So a visitor who forges `X-Forwarded-For` changes nothing (it's never read), and one who forges `CF-Connecting-IP` has it overwritten by Cloudflare before it reaches Render. The tests check both, and that a direct connection can't choose its address. If a request from Render's proxy ever arrives without `CF-Connecting-IP`, the API logs a warning once and falls back to the proxy's address; every visitor would then share one guest creation limit, so check the logs after deploying. The daily limit protects the quota either way. If ShopAssist moves off Render, this needs revisiting for the new host.
+So a visitor who forges `X-Forwarded-For` changes nothing (it's never read), and one who forges `CF-Connecting-IP` has it overwritten by Cloudflare before it reaches Render. The tests check both, and that a direct connection can't choose its address. If a request from Render's proxy ever arrives without `CF-Connecting-IP`, the API logs a warning once and falls back to the proxy's address; every visitor would then share one guest creation limit and one claim limit, so check the logs after deploying. The daily limit protects the quota either way. If ShopAssist moves off Render, this needs revisiting for the new host.
+
+### Keeping the chat when a guest signs in
+
+After signing in or creating an account, the chat calls `POST /auth/claim-guest` once, with the account's token in the `Authorization` header and the guest's token in the body. In one database transaction the API locks the guest's row, moves all the guest's conversations to the account (only `conversations.user_id` changes: messages keep their status, including failed ones, their sources and their times, and nothing is copied), and deletes the guest. The chat then forgets the guest token, whatever the result, and reopens the conversation that was on screen.
+
+- **The guest token is the proof.** Only the browser tab that chatted as the guest has its token, and the API signed it, so it can't be guessed or forged. The API never accepts a guest id or a conversation id from the client: if it did, anyone could claim someone else's chats by sending their number. The token must be valid, unexpired and a guest's (an account's token is refused, so one account can't take over another), and the caller must be an account, not a guest.
+- **The row lock** makes anything else that needs that guest wait until the move is finished. Without it, the guest could start a new conversation between the move and the delete; the delete would then fail and the whole move would be undone. With it, that request waits, then finds the guest gone and gets `401`. Two claims of the same guest at once: one moves the conversations, the other then finds the guest gone and gets `{"moved": 0}`.
+- **One transaction** means the move and the delete happen together or not at all. If they were separate, a failure in between would leave the conversations moved but the guest still there, with a token that still works.
+- **Afterwards the guest token is dead**: the guest no longer exists, so every request with it gets `401`. Claiming it again moves nothing.
+- If the claim fails for any reason (`401`, `429`, no answer), signing in still succeeds and the account starts a fresh chat, with no error shown. A `401` from this call is about the guest token, so it never signs the account out.
+- The guest token and the request body are never logged; the log line has only the guest's and the account's ids and how many conversations moved.
 
 ### Guests and privacy
 
 - A guest is a row in `users` with no email or password (`is_guest` is true). Every ownership check works as for customers, and guests can never reach the admin endpoints or be made admins (tested on every admin endpoint).
 - The guest's token is the only key to their chat. It lasts `GUEST_TOKEN_HOURS` (24) and is kept in the browser tab's `sessionStorage`, so closing the tab ends the guest chat.
 - Guests created more than `GUEST_RETENTION_DAYS` ago (7) are deleted with their conversations, messages and message sources by `python -m app.cli.guests cleanup`. Render's free plan has no scheduled jobs, so `scripts/start.sh` runs it every time the API starts. The free service sleeps after 15 quiet minutes and starts again on the next request, so in practice that's often. Accounts are never touched.
-- No IP address is stored in the database. The guest creation limit holds addresses in memory for an hour at most.
+- No IP address is stored in the database. The guest creation limit holds addresses in memory for an hour at most, and the claim limit for a minute.
+- Conversations moved into an account belong to that account from then on, so the cleanup never deletes them. The guest itself is deleted at the move.
 
 ## Roadmap
 
@@ -411,6 +425,7 @@ docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_
 | `GUEST_TOKEN_HOURS` | No | `24` | How long a guest's sign in lasts |
 | `GUEST_RETENTION_DAYS` | No | `7` | Guests and their conversations are deleted this many days after they started, when the API starts |
 | `GUEST_CREATE_PER_HOUR` | No | `5` | Guests one visitor (IP address) can start per hour, counted in memory |
+| `CLAIM_GUEST_PER_MINUTE` | No | `10` | Times one visitor (IP address) can move a guest's chats into an account per minute (`POST /auth/claim-guest`), counted in memory |
 | `TRUSTED_PROXY_NETWORKS` | No | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Connections from these networks are Render's proxy, whose `CF-Connecting-IP` header is trusted as the visitor's address (see [Which IP address the guest limit uses](#which-ip-address-the-guest-limit-uses)). An invalid network stops the app at startup. |
 
 PostgreSQL only reads `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` the first time it creates its data. If you change them later, reset the database with `docker compose down -v` (this deletes all data) and start again.
@@ -496,8 +511,9 @@ The tests:
 - cover the admin role: `401` and `403` on every admin endpoint, admins getting `200`, registration ignoring a role, promoting and demoting taking effect without a new token, pagination limits, no password hashes in admin responses, and the promote and demote command
 - cover the dashboard's backend: "couldn't answer" detection (the phrase at the start, anywhere when nothing relevant was found, case, spaces and curly apostrophes), the sources saved with each reply and kept when a document is deleted, resolving and reopening (and a new customer message reopening), "needs attention", the overview's numbers and per day chart in the store's time zone, the conversation and customer lists with search and paging, and search text taken literally
 - cover guest chat: creating a guest and its token's lifetime, `/auth/me` for guests, expiry, `403` for guests on every admin endpoint (found from the app's routes, so a new one is covered too), the CHECK constraints, the promote command refusing guests, the 11th question refused, the daily limit (and signed in customers unaffected), day boundaries in the store's time zone, retry not counting, the per minute pace, two questions at the same moment, guest creation limited per IP (with forged `X-Forwarded-For` and `CF-Connecting-IP` headers), guest chat turned off, cleanup deleting old guests with everything they had and leaving accounts alone, and guests labelled and counted in the admin API
+- cover keeping a guest's chats on sign in (`POST /auth/claim-guest`): the move (messages, statuses, sources and times unchanged, nothing copied) and the guest deleted, the old guest token refused afterwards, a guest caller refused, expired, forged and account tokens refused, claiming twice, two claims at once, the guest starting a conversation during its claim (the row lock), the move and the delete undone together, the per-IP limit behind Render's proxy, the token never logged, the daily guest budget and the dashboard's guest count unchanged by a move, and the migration that marks earlier guest questions
 
-There are 432 tests.
+There are 520 tests.
 
 Test tools (`requirements-dev.txt`) are only installed in the test image, not in the image the API runs from.
 
@@ -512,7 +528,7 @@ It talks to the API only over HTTP and never imports backend code. It has its ow
 A few behaviours worth knowing:
 
 - Opening the chat without a token starts a guest chat (see [Guest chat](#guest-chat)); with guest chat off, it shows sign in.
-- The login token is kept in `sessionStorage`, so it is forgotten when the tab closes, and a guest's token is kept the same way, marked as a guest's. Any `401` on an account returns to sign in with "Your session ended. Please sign in again."; on a guest it quietly starts a new guest chat.
+- The login token is kept in `sessionStorage`, so it is forgotten when the tab closes, and a guest's token is kept the same way, marked as a guest's. Any `401` on an account returns to sign in with "Your session ended. Please sign in again." (except from moving a guest's chats, whose `401` is about the guest token); on a guest it quietly starts a new guest chat.
 - A conversation is created with the first message, so opening the widget never leaves empty conversations behind.
 - When the free Render service is asleep, the widget shows "Getting the assistant ready" while it wakes, and after 90 seconds an "unavailable" card with **Try again**.
 - Replies are shown as plain text, never as HTML.
@@ -567,7 +583,7 @@ npm test              # once
 npm run test:watch    # again on every change
 ```
 
-The 518 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
+The 561 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
 
 - signing in, creating an account, wrong passwords, the server's validation messages, and a `401` on any call returning to sign in
 - sending: the bubble, the typing indicator and the reply; the unavailable card and **Try again**; `422` messages; a reply containing `<b>` or `<script>` shown as literal text
@@ -577,7 +593,7 @@ The 518 tests run in a simulated browser (jsdom) against a fake API, so they mak
 - accessibility: [axe](https://github.com/dequelabs/axe-core) checks of the homepage (and its open mobile menu) and every panel view at phone and desktop sizes, and animations only when the visitor hasn't asked for reduced motion
 - the design system: no colour, pixel size or one-off Tailwind value outside the tokens
 - the note beside the chat button: its 2 second timing, once per visit, dismissing it (focus moves to the chat button), the badge and the button's name (and no badge when guest chat is off, the API can't be reached, or a conversation will be resumed), waiting for the hero's buttons on phones, and no animation for reduced motion
-- guest chat: starting a guest, the guest welcome, questions left, both limit states, the pace message, signing in replacing a guest (with the unsent question kept), an expired guest token, and falling back to sign in when guest chat is off or fails
+- guest chat: starting a guest, the guest welcome, questions left, both limit states, the pace message, signing in or creating an account keeping the guest's chats (the claim made once, the open conversation reopened, the form busy meanwhile, the unsent question kept, and a failed claim (`401`, `429`, `500`, no answer, or none within 10 seconds) still signing in with a fresh chat, no error and no sign out), an expired guest token, and falling back to sign in when guest chat is off or fails
 
 For the admin dashboard, they cover:
 
@@ -803,7 +819,7 @@ The tables are created on the first start, when the container runs the migration
 | `STORE_TIMEZONE` | Recommended | `Africa/Lagos` for the demo store. Defaults to `UTC`. |
 | `ALLOWED_ORIGINS` | For the frontend | The frontend's exact address, `https://shopassist-five.vercel.app` for the demo. See [Deploying the frontend](#deploying-the-frontend). Never `*`. |
 | `UPLOAD_MAX_FILE_BYTES`, `UPLOAD_MAX_PDF_PAGES`, `UPLOAD_MAX_DOCX_UNCOMPRESSED_BYTES`, `UPLOAD_MAX_CHARS`, `UPLOAD_MAX_CHUNKS` | No | Upload limits; the defaults are 5 MB, 200, 20 MB, 60,000 and 64 |
-| `GUEST_CHAT_ENABLED`, `GUEST_MESSAGE_LIMIT`, `GUEST_DAILY_LIMIT`, `GUEST_MESSAGES_PER_MINUTE`, `GUEST_TOKEN_HOURS`, `GUEST_RETENTION_DAYS`, `GUEST_CREATE_PER_HOUR` | No | Guest chat and its limits; the defaults are on, 10, 15, 5, 24 hours, 7 days and 5. See [Guest chat](#guest-chat). |
+| `GUEST_CHAT_ENABLED`, `GUEST_MESSAGE_LIMIT`, `GUEST_DAILY_LIMIT`, `GUEST_MESSAGES_PER_MINUTE`, `GUEST_TOKEN_HOURS`, `GUEST_RETENTION_DAYS`, `GUEST_CREATE_PER_HOUR`, `CLAIM_GUEST_PER_MINUTE` | No | Guest chat and its limits; the defaults are on, 10, 15, 5, 24 hours, 7 days, 5 and 10. See [Guest chat](#guest-chat). |
 | `TRUSTED_PROXY_NETWORKS` | No | Leave the default on Render (see [Which IP address the guest limit uses](#which-ip-address-the-guest-limit-uses)) |
 
 Not needed in production:
@@ -849,6 +865,7 @@ curl -s -o /dev/null -D - -X OPTIONS https://shopassist-022b.onrender.com/auth/l
 | POST | `/auth/login` | No | Log in. Body: `email`, `password` | `200` access token, `401` wrong email or password |
 | GET | `/auth/guest` | No | Whether guest chat is on: `{"enabled": true}`. Creates nothing; the chat button uses it to decide whether to show its "1" badge. | `200` |
 | POST | `/auth/guest` | No | Start a guest chat: creates a guest and returns its token, like login (it lasts `GUEST_TOKEN_HOURS`) | `201` access token, `403` guest chat is off, `429` too many guests from this address |
+| POST | `/auth/claim-guest` | Yes (an account) | After signing in: move a guest's conversations into this account and delete the guest. Body: `{"guest_token": "..."}`, the guest's own token, which is the only proof accepted. Returns `{"moved": 2}`; `{"moved": 0}` when that guest was already claimed. See [Keeping the chat when a guest signs in](#keeping-the-chat-when-a-guest-signs-in). | `200`, `401` (no account token, or `guest_token_invalid`: wrong signature, expired, or not a guest's), `403` the caller is a guest, `422`, `429` `claim_guest_limit_reached` |
 | GET | `/auth/me` | Yes | The logged-in user, including their role and `is_guest`; for a guest, `questions_left` and `question_limit` | `200`, `401` |
 | POST | `/conversations` | Yes | Start a conversation. Optional body: `title` | `201`, `401` |
 | GET | `/conversations` | Yes | Your conversations, most recent activity first, with `updated_at`, `last_reply_preview` (the latest reply, never the customer's own question) and `last_message_failed` (the last question's reply failed: the chat shows "Waiting for a reply"). `last_message_preview` (the latest message, whoever wrote it) is still sent for older versions of the chat, and is deprecated. `limit` (default 50, at most 100). A conversation is named after its first message. | `200`, `401`, `422` |
@@ -873,8 +890,7 @@ A guest's `POST /conversations/{conversation_id}/messages` can also get `429` wi
 - "Couldn't answer" is a heuristic, so a few replies may be labelled wrongly (see [its limits](#how-couldnt-answer-works-and-its-limits)), and "Answered from" shows the documents the assistant was given, not proof of which it used.
 - The dashboard doesn't update live: new conversations appear when a page is opened again.
 - There is no rate limiting on login, or on signed in customers' messages; only guests are limited.
-- The guest creation limit is counted in memory, so it resets when the API restarts, and several instances would need a shared store (see [The limits, and how to change them](#the-limits-and-how-to-change-them)).
-- A guest's chat isn't moved to their account when they sign up; they start a fresh chat.
+- The guest creation and claim limits are counted in memory, so it resets when the API restarts, and several instances would need a shared store (see [The limits, and how to change them](#the-limits-and-how-to-change-them)).
 - Knowledge base search is by meaning only (no keyword or hybrid search, no reranking), and the assistant can't look up orders.
 - Uploads can't be edited in place: delete and upload again. Original files aren't kept, only their text.
 - Scanned PDFs aren't supported (no text recognition), and text files must be UTF-8.

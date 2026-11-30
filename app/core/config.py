@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     guest_retention_days: int = Field(7, ge=1)
     # Guests one client IP may create per hour (counted in memory)
     guest_create_per_hour: int = Field(5, ge=1)
+    # Claims of a guest's chats (POST /auth/claim-guest) one client IP may
+    # make per minute (counted in memory)
+    claim_guest_per_minute: int = Field(10, ge=1)
     # Connections from these networks are Render's proxy, so their
     # CF-Connecting-IP header (set by Cloudflare) is the visitor's address.
     # Anyone else's is ignored. See app/services/client_ip.py.

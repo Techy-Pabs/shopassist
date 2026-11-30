@@ -115,7 +115,8 @@ export default function SignInForm({ emailRef, initialMode = 'sign-in', onBack, 
       }
       const result = await api.login(email, password)
       if (!result.ok) return showFailure(result)
-      signIn(result.data.access_token)
+      // Waits while a guest's chats move to the account, so the form stays busy
+      await signIn(result.data.access_token)
     } finally {
       setBusy(false)
     }

@@ -28,6 +28,18 @@ class GuestChatStatus(BaseModel):
     enabled: bool
 
 
+class ClaimGuestRequest(BaseModel):
+    # The guest's own token: the only proof that the guest's chats are yours.
+    # A guest token is about 150 characters; the cap stops a huge body.
+    guest_token: str = Field(min_length=1, max_length=2048)
+
+
+class ClaimGuestResponse(BaseModel):
+    # How many conversations moved to the account: 0 when that guest was
+    # already claimed (or deleted)
+    moved: int
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
