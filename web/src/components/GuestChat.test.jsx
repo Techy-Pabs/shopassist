@@ -2,7 +2,6 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import App from '../App.jsx'
-import { waitInWords } from './GuestRefused.jsx'
 import { authHeader, callsTo, deferred, fakeFetch } from '../test/fakeApi.js'
 import { launcherButton } from '../test/launcher.js'
 
@@ -669,17 +668,4 @@ it("a guest's messages and the replies are plain text", async () => {
   expect(screen.getByText('<script>window.hacked = true</script>')).toBeInTheDocument()
   expect(panel().querySelector('script, img')).toBeNull()
   expect(window.hacked).toBeUndefined()
-})
-
-describe('the wait, in words', () => {
-  it.each([
-    [30, 'in a minute or so'],
-    [600, 'in about 10 minutes'],
-    [3540, 'in about an hour'],
-    [3600, 'in about an hour'],
-    [7200, 'in about 2 hours'],
-    [null, 'later'],
-  ])('%s seconds: "%s"', (seconds, words) => {
-    expect(waitInWords(seconds)).toBe(words)
-  })
 })

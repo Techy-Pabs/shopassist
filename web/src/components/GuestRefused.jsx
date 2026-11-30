@@ -1,14 +1,5 @@
 import { store } from '../config/store.js'
-
-// "in about an hour", from a Retry-After in seconds
-export function waitInWords(seconds) {
-  if (seconds == null) return 'later'
-  if (seconds < 90) return 'in a minute or so'
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 50) return `in about ${minutes} minutes`
-  const hours = Math.round(seconds / 3600)
-  return hours <= 1 ? 'in about an hour' : `in about ${hours} hours`
-}
+import { waitInWords } from '../lib/waits.js'
 
 // Why the API wouldn't start a guest chat, in plain language. Known codes
 // get our own wording (with the wait from Retry-After); anything else shows

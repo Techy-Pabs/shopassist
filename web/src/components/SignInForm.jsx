@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react'
 
 import { store } from '../config/store.js'
+import { accountLimitMessage } from '../lib/waits.js'
 import { useSession } from '../session/SessionContext.jsx'
 import StitchedRule from './StitchedRule.jsx'
 
@@ -98,7 +99,8 @@ export default function SignInForm({ emailRef, initialMode = 'sign-in', onBack, 
       setFormError(null)
     } else {
       setFieldErrors({})
-      setFormError(result.message)
+      // Too many attempts: say how long to wait, from Retry-After
+      setFormError(accountLimitMessage(result) ?? result.message)
     }
   }
 

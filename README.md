@@ -173,15 +173,19 @@ Visitors don't need an account to try the assistant. They open the chat and ask,
 | Questions one guest can ask per minute | 5 | `GUEST_MESSAGES_PER_MINUTE` | `429` `guest_too_fast`, with `Retry-After` |
 | Guests one visitor (IP address) can start per hour | 5 | `GUEST_CREATE_PER_HOUR` | `429` `guest_create_limit_reached`, with `Retry-After` |
 | Times one visitor (IP address) can move a guest's chats into an account per minute | 10 | `CLAIM_GUEST_PER_MINUTE` | `429` `claim_guest_limit_reached`, with `Retry-After` |
+| Sign in attempts one visitor (IP address) can make per minute, successful or not | 10 | `LOGIN_PER_MINUTE_PER_IP` | `429` `login_rate_limited`, with `Retry-After` |
+| Failed sign ins one email can have in `LOGIN_FAILURE_WINDOW_MINUTES` (any email typed, registered or not) | 5 in 15 minutes | `LOGIN_FAILURES_PER_EMAIL`, `LOGIN_FAILURE_WINDOW_MINUTES` | `429` `login_rate_limited` (the same response as the per-IP limit), with `Retry-After`. A successful sign in clears the count. |
+| Accounts one visitor (IP address) can try to create per hour | 5 | `REGISTER_PER_HOUR_PER_IP` | `429` `register_rate_limited`, with `Retry-After` |
 
-Why these numbers: the free AI models allow about 50 requests a day, and each message uses two (one to search the knowledge base, one for the reply). 15 guest questions a day is about 30 requests, which leaves room for signed in customers and for testing. To raise a limit, change its setting (on Render, under **Environment**) and let the API restart; no code changes are needed.
+The last three apply to everyone, not only guests; see [Sign in and sign up limits](#sign-in-and-sign-up-limits). Why the guest numbers: the free AI models allow about 50 requests a day, and each message uses two (one to search the knowledge base, one for the reply). 15 guest questions a day is about 30 requests, which leaves room for signed in customers and for testing. To raise a limit, change its setting (on Render, under **Environment**) and let the API restart; no code changes are needed.
 
 How they're counted:
 
 - A guest's questions, and all guests' questions today, are counted from the messages saved in the database, so the counts survive a restart. A question is counted when it's saved, even if the reply then fails; **Try again** after a failed reply doesn't count as another question.
 - Every guest question takes a database lock before it's counted and saved, so two questions sent at the same moment can't both slip under a limit.
 - A question is marked as a guest's when it's saved (`asked_as_guest`), and the mark never changes. The day's total counts those marks, so a guest's questions still count after they move into an account: signing in can't free up today's guest budget. In the same way the dashboard's "started by guests" count reads `started_as_guest`, set when the conversation is created.
-- Only guest **creation** (per hour) and **claims** (per minute) are counted in memory, per IP address. That count resets when the API restarts, which is fine on Render's free plan: it runs one instance. Several instances would each keep their own count, so they'd need a shared store such as Redis.
+- Guest **creation**, **claims**, **sign ins** and **sign ups** are counted in memory, per IP address (and failed sign ins per email). Those counts reset when the API restarts, which is fine on Render's free plan: it runs one instance. Several instances would each keep their own counts, so they'd need a shared store such as Redis.
+- Memory can't grow without end, even though anyone can make new keys (every email typed is one). A key whose hits have all expired is removed, when it's touched and by a sweep on every hit; the keys are kept in order of their latest hit, so the sweep only looks at the expired ones at the front. As a last resort each limit keeps at most 100,000 keys (about 90 MB): only a flood, with that many keys all still in their window, makes it forget the oldest, and it logs a warning when it does.
 
 ### Which IP address the guest limit uses
 
@@ -191,7 +195,7 @@ On Render a request passes through Cloudflare and then Render's own proxy before
 - **`CF-Connecting-IP` is used.** Cloudflare sets it on every request to a Render web service and overwrites any value the visitor sent (see Render's article [Host PocketBase on Render](https://render.com/articles/host-pocketbase-on-render)).
 - It's trusted **only** when the connection comes from a network in `TRUSTED_PROXY_NETWORKS` (by default the private networks, where Render's proxy is). A connection from anywhere else is identified by its own address, and a `CF-Connecting-IP` header on it is ignored.
 
-So a visitor who forges `X-Forwarded-For` changes nothing (it's never read), and one who forges `CF-Connecting-IP` has it overwritten by Cloudflare before it reaches Render. The tests check both, and that a direct connection can't choose its address. If a request from Render's proxy ever arrives without `CF-Connecting-IP`, the API logs a warning once and falls back to the proxy's address; every visitor would then share one guest creation limit and one claim limit, so check the logs after deploying. The daily limit protects the quota either way. If ShopAssist moves off Render, this needs revisiting for the new host.
+So a visitor who forges `X-Forwarded-For` changes nothing (it's never read), and one who forges `CF-Connecting-IP` has it overwritten by Cloudflare before it reaches Render. The tests check both, and that a direct connection can't choose its address. If a request from Render's proxy ever arrives without `CF-Connecting-IP`, the API logs a warning once and falls back to the proxy's address; every visitor would then share one guest creation, claim, sign in and sign up limit, so check the logs after deploying. The daily limit protects the quota either way. If ShopAssist moves off Render, this needs revisiting for the new host.
 
 ### Keeping the chat when a guest signs in
 
@@ -209,7 +213,7 @@ After signing in or creating an account, the chat calls `POST /auth/claim-guest`
 - A guest is a row in `users` with no email or password (`is_guest` is true). Every ownership check works as for customers, and guests can never reach the admin endpoints or be made admins (tested on every admin endpoint).
 - The guest's token is the only key to their chat. It lasts `GUEST_TOKEN_HOURS` (24) and is kept in the browser tab's `sessionStorage`, so closing the tab ends the guest chat.
 - Guests created more than `GUEST_RETENTION_DAYS` ago (7) are deleted with their conversations, messages and message sources by `python -m app.cli.guests cleanup`. Render's free plan has no scheduled jobs, so `scripts/start.sh` runs it every time the API starts. The free service sleeps after 15 quiet minutes and starts again on the next request, so in practice that's often. Accounts are never touched.
-- No IP address is stored in the database. The guest creation limit holds addresses in memory for an hour at most, and the claim limit for a minute.
+- No IP address is stored in the database. The guest creation and sign up limits hold addresses in memory for an hour at most, and the claim and sign in limits for a minute. The sign in limit also holds the emails typed, for 15 minutes at most; they're never logged or saved.
 - Conversations moved into an account belong to that account from then on, so the cleanup never deletes them. The guest itself is deleted at the move.
 
 ## Roadmap
@@ -323,6 +327,13 @@ docs/screenshots/    the dashboard screenshots in this README
 
 **Login errors that don't reveal accounts.** A wrong password and an unknown email return the same `401` with the same message. When the email doesn't exist, the server still checks the password against a dummy Argon2 hash, so both cases take about the same time and response timing can't be used to find out which emails are registered. Emails are stored in lowercase, so `Alice@Example.com` and `alice@example.com` are the same account.
 
+<a name="sign-in-and-sign-up-limits"></a>**Sign in and sign up limits.** Login is limited two ways, both checked before the database is read, so the answer is the same whether or not an email has an account:
+
+- Per IP address: 10 attempts a minute, counting every attempt, successful or not.
+- Per email: 5 failures in 15 minutes. Every email typed is counted, registered or not, so the limit can't reveal which emails have accounts. The email is trimmed and lowercased first, so `Ada@Example.com ` and `ada@example.com` share one count. Each attempt is counted in the same locked step that checks the limit, before the password is checked, so attempts sent at the same moment can't all slip under it; a successful sign in then clears the count.
+
+Over either limit, login returns `429` with the code `login_rate_limited`, one fixed message and a `Retry-After` header: the same response for a wrong password on a real account and for an email that doesn't exist (the tests compare status, body and headers). The account itself is never locked or changed: once the wait is over, the right password works. Register is limited to 5 attempts an hour per IP address (`429` `register_rate_limited`), and attempts with an email that's already registered count too. Requests that fail validation (`422`, for example an invalid email) never reach the limits and aren't counted; no password is checked for them. The client IP comes from the same trusted proxy logic as guest chat (see [which IP address the guest limit uses](#which-ip-address-the-guest-limit-uses)). The chat and the admin sign in show the wait in words: "Too many attempts. Try again in about 10 minutes."
+
 **JWT verification.** Tokens are signed with HS256, and only HS256 is accepted when verifying, so a token can't switch to a weaker algorithm or to `none`. Every token must contain an expiry (`exp`) and a user id (`sub`). After the signature and expiry are checked, the user is loaded from the database, so a token for a deleted user stops working. Every failure (missing token, bad signature, expired token, deleted user) returns the same `401` with a `WWW-Authenticate: Bearer` header.
 
 **Roles checked on every request.** Each user is a `customer` or an `admin`, enforced by a database constraint. The role is not stored in the login token: `require_admin` reads it from the database on every request, so promoting or demoting someone takes effect on their next request, and a demoted admin's token stops working for admin endpoints at once. Registration always creates a customer and ignores any role sent with it. A missing or invalid token gets `401`; a valid customer token on an admin endpoint gets `403 Admin access required`.
@@ -426,6 +437,10 @@ docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_
 | `GUEST_RETENTION_DAYS` | No | `7` | Guests and their conversations are deleted this many days after they started, when the API starts |
 | `GUEST_CREATE_PER_HOUR` | No | `5` | Guests one visitor (IP address) can start per hour, counted in memory |
 | `CLAIM_GUEST_PER_MINUTE` | No | `10` | Times one visitor (IP address) can move a guest's chats into an account per minute (`POST /auth/claim-guest`), counted in memory |
+| `LOGIN_PER_MINUTE_PER_IP` | No | `10` | Sign in attempts one visitor (IP address) can make per minute, counting every attempt, counted in memory |
+| `LOGIN_FAILURES_PER_EMAIL` | No | `5` | Failed sign ins one email can have in `LOGIN_FAILURE_WINDOW_MINUTES` before signing in with it must wait; any email typed counts, registered or not. Accounts are never locked. |
+| `LOGIN_FAILURE_WINDOW_MINUTES` | No | `15` | The window for `LOGIN_FAILURES_PER_EMAIL` |
+| `REGISTER_PER_HOUR_PER_IP` | No | `5` | Accounts one visitor (IP address) can try to create per hour, counted in memory |
 | `TRUSTED_PROXY_NETWORKS` | No | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Connections from these networks are Render's proxy, whose `CF-Connecting-IP` header is trusted as the visitor's address (see [Which IP address the guest limit uses](#which-ip-address-the-guest-limit-uses)). An invalid network stops the app at startup. |
 
 PostgreSQL only reads `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` the first time it creates its data. If you change them later, reset the database with `docker compose down -v` (this deletes all data) and start again.
@@ -512,8 +527,10 @@ The tests:
 - cover the dashboard's backend: "couldn't answer" detection (the phrase at the start, anywhere when nothing relevant was found, case, spaces and curly apostrophes), the sources saved with each reply and kept when a document is deleted, resolving and reopening (and a new customer message reopening), "needs attention", the overview's numbers and per day chart in the store's time zone, the conversation and customer lists with search and paging, and search text taken literally
 - cover guest chat: creating a guest and its token's lifetime, `/auth/me` for guests, expiry, `403` for guests on every admin endpoint (found from the app's routes, so a new one is covered too), the CHECK constraints, the promote command refusing guests, the 11th question refused, the daily limit (and signed in customers unaffected), day boundaries in the store's time zone, retry not counting, the per minute pace, two questions at the same moment, guest creation limited per IP (with forged `X-Forwarded-For` and `CF-Connecting-IP` headers), guest chat turned off, cleanup deleting old guests with everything they had and leaving accounts alone, and guests labelled and counted in the admin API
 - cover keeping a guest's chats on sign in (`POST /auth/claim-guest`): the move (messages, statuses, sources and times unchanged, nothing copied) and the guest deleted, the old guest token refused afterwards, a guest caller refused, expired, forged and account tokens refused, claiming twice, two claims at once, the guest starting a conversation during its claim (the row lock), the move and the delete undone together, the per-IP limit behind Render's proxy, the token never logged, the daily guest budget and the dashboard's guest count unchanged by a move, and the migration that marks earlier guest questions
+- cover the sign in and sign up limits: each limit reached at the right count, the `Retry-After` wait, successful sign ins counting per IP, the identical `429` (status, body and headers) for a wrong password and an unknown email, unknown emails counted, the email's case and spaces ignored, a success clearing the count, the right password working after the wait with the account unchanged, ten failures at the same moment letting exactly five through, two visitors behind Render's proxy counted separately, forged `CF-Connecting-IP` and `X-Forwarded-For` ignored, `422`s not counted, and the email never logged
+- cover the in-memory limit itself: expired keys removed when touched and by the sweep, recent keys kept, the 100,000 key cap holding under a flood and applying only once expired keys are gone, and 20,000 random hits giving the same answers as a version that never cleans up
 
-There are 520 tests.
+There are 553 tests.
 
 Test tools (`requirements-dev.txt`) are only installed in the test image, not in the image the API runs from.
 
@@ -583,9 +600,9 @@ npm test              # once
 npm run test:watch    # again on every change
 ```
 
-The 561 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
+The 569 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
 
-- signing in, creating an account, wrong passwords, the server's validation messages, and a `401` on any call returning to sign in
+- signing in, creating an account, wrong passwords, the server's validation messages, too many attempts ("Try again in about 10 minutes", from `Retry-After`), and a `401` on any call returning to sign in
 - sending: the bubble, the typing indicator and the reply; the unavailable card and **Try again**; `422` messages; a reply containing `<b>` or `<script>` shown as literal text
 - suggestion chips, waking the API, following new messages, and the conversation history (groups, dates, loading, empty and error states, new conversation)
 - the panel: **Escape**, focus moving in and back to the launcher, focus kept inside the full screen panel on phones, and the header staying in place while only the area below it scrolls
@@ -597,7 +614,7 @@ The 561 tests run in a simulated browser (jsdom) against a fake API, so they mak
 
 For the admin dashboard, they cover:
 
-- signing in, a customer seeing "This area is for store admins", a `401` returning to sign in, signing out, and an address that doesn't exist
+- signing in, too many sign in attempts with the wait in words, a customer seeing "This area is for store admins", a `401` returning to sign in, signing out, and an address that doesn't exist
 - every page's loading, empty and error states, with **Try again**
 - the Overview's ranges, numbers, chart description and attention list, with dates in the store's time zone
 - Conversations: tabs, search, paging, "Couldn't answer", "Answered from" (including a deleted document), resolving and reopening, and the separate phone screens
@@ -820,6 +837,7 @@ The tables are created on the first start, when the container runs the migration
 | `ALLOWED_ORIGINS` | For the frontend | The frontend's exact address, `https://shopassist-five.vercel.app` for the demo. See [Deploying the frontend](#deploying-the-frontend). Never `*`. |
 | `UPLOAD_MAX_FILE_BYTES`, `UPLOAD_MAX_PDF_PAGES`, `UPLOAD_MAX_DOCX_UNCOMPRESSED_BYTES`, `UPLOAD_MAX_CHARS`, `UPLOAD_MAX_CHUNKS` | No | Upload limits; the defaults are 5 MB, 200, 20 MB, 60,000 and 64 |
 | `GUEST_CHAT_ENABLED`, `GUEST_MESSAGE_LIMIT`, `GUEST_DAILY_LIMIT`, `GUEST_MESSAGES_PER_MINUTE`, `GUEST_TOKEN_HOURS`, `GUEST_RETENTION_DAYS`, `GUEST_CREATE_PER_HOUR`, `CLAIM_GUEST_PER_MINUTE` | No | Guest chat and its limits; the defaults are on, 10, 15, 5, 24 hours, 7 days, 5 and 10. See [Guest chat](#guest-chat). |
+| `LOGIN_PER_MINUTE_PER_IP`, `LOGIN_FAILURES_PER_EMAIL`, `LOGIN_FAILURE_WINDOW_MINUTES`, `REGISTER_PER_HOUR_PER_IP` | No | Sign in and sign up limits; the defaults are 10, 5, 15 minutes and 5. See [Sign in and sign up limits](#sign-in-and-sign-up-limits). |
 | `TRUSTED_PROXY_NETWORKS` | No | Leave the default on Render (see [Which IP address the guest limit uses](#which-ip-address-the-guest-limit-uses)) |
 
 Not needed in production:
@@ -861,8 +879,8 @@ curl -s -o /dev/null -D - -X OPTIONS https://shopassist-022b.onrender.com/auth/l
 |---|---|---|---|---|
 | GET | `/` | No | Redirects to `/docs` (not listed in Swagger) | `307` |
 | GET | `/health` | No | Health check | `200` |
-| POST | `/auth/register` | No | Create an account. Body: `email`, `password` | `201` user, `400` email taken, `422` invalid input |
-| POST | `/auth/login` | No | Log in. Body: `email`, `password` | `200` access token, `401` wrong email or password |
+| POST | `/auth/register` | No | Create an account. Body: `email`, `password` | `201` user, `400` email taken, `422` invalid input, `429` too many sign ups from this address (`register_rate_limited`, with `Retry-After`) |
+| POST | `/auth/login` | No | Log in. Body: `email`, `password` | `200` access token, `401` wrong email or password, `429` too many attempts from this address or failures for this email (`login_rate_limited`, with `Retry-After`) |
 | GET | `/auth/guest` | No | Whether guest chat is on: `{"enabled": true}`. Creates nothing; the chat button uses it to decide whether to show its "1" badge. | `200` |
 | POST | `/auth/guest` | No | Start a guest chat: creates a guest and returns its token, like login (it lasts `GUEST_TOKEN_HOURS`) | `201` access token, `403` guest chat is off, `429` too many guests from this address |
 | POST | `/auth/claim-guest` | Yes (an account) | After signing in: move a guest's conversations into this account and delete the guest. Body: `{"guest_token": "..."}`, the guest's own token, which is the only proof accepted. Returns `{"moved": 2}`; `{"moved": 0}` when that guest was already claimed. See [Keeping the chat when a guest signs in](#keeping-the-chat-when-a-guest-signs-in). | `200`, `401` (no account token, or `guest_token_invalid`: wrong signature, expired, or not a guest's), `403` the caller is a guest, `422`, `429` `claim_guest_limit_reached` |
@@ -889,8 +907,10 @@ A guest's `POST /conversations/{conversation_id}/messages` can also get `429` wi
 - Admins are made with a command line tool, not from the dashboard.
 - "Couldn't answer" is a heuristic, so a few replies may be labelled wrongly (see [its limits](#how-couldnt-answer-works-and-its-limits)), and "Answered from" shows the documents the assistant was given, not proof of which it used.
 - The dashboard doesn't update live: new conversations appear when a page is opened again.
-- There is no rate limiting on login, or on signed in customers' messages; only guests are limited.
-- The guest creation and claim limits are counted in memory, so it resets when the API restarts, and several instances would need a shared store (see [The limits, and how to change them](#the-limits-and-how-to-change-them)).
+- Signed in customers' messages aren't rate limited; only guests' are.
+- Anyone who knows someone's email can make them wait: 5 wrong passwords for that email make signing in with it wait up to 15 minutes, even with the right password. The account itself is never locked or changed, and the wait ends on its own. This is the cost of a per-email limit, and the per-IP limit doesn't prevent it: keeping someone waiting takes only 5 requests every 15 minutes.
+- Creating an account reveals whether an email is already registered (`400 Email already registered`, and a faster reply, since no password is hashed). The sign up limit (5 an hour per IP address) slows anyone testing emails this way. It will be fixed with the forgot password slice (8.2c), when ShopAssist can send email, so sign up can always answer "check your inbox".
+- The guest creation, claim, sign in and sign up limits are counted in memory, so they reset when the API restarts, and several instances would need a shared store (see [The limits, and how to change them](#the-limits-and-how-to-change-them)).
 - Knowledge base search is by meaning only (no keyword or hybrid search, no reranking), and the assistant can't look up orders.
 - Uploads can't be edited in place: delete and upload again. Original files aren't kept, only their text.
 - Scanned PDFs aren't supported (no text recognition), and text files must be UTF-8.

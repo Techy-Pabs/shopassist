@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
+import { accountLimitMessage } from '../lib/waits.js'
 import { usePageTitle } from './look.js'
 import { useAdminSession } from './session.jsx'
 
@@ -48,7 +49,8 @@ export function SignIn() {
     setError(null)
     const failed = await signIn(email.trim(), password)
     setBusy(false)
-    if (failed) setError(failed.message)
+    // Too many attempts: say how long to wait, from Retry-After
+    if (failed) setError(accountLimitMessage(failed) ?? failed.message)
   }
 
   return (

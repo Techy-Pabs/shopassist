@@ -83,6 +83,15 @@ class Settings(BaseSettings):
     # Claims of a guest's chats (POST /auth/claim-guest) one client IP may
     # make per minute (counted in memory)
     claim_guest_per_minute: int = Field(10, ge=1)
+    # Login attempts one client IP may make per minute, counting every one
+    login_per_minute_per_ip: int = Field(10, ge=1)
+    # Failed logins one email may have in LOGIN_FAILURE_WINDOW_MINUTES before
+    # logins for it wait (any email typed, registered or not). The account
+    # itself is never locked: the wait ends on its own. Counted in memory.
+    login_failures_per_email: int = Field(5, ge=1)
+    login_failure_window_minutes: int = Field(15, ge=1)
+    # Accounts one client IP may try to create per hour (counted in memory)
+    register_per_hour_per_ip: int = Field(5, ge=1)
     # Connections from these networks are Render's proxy, so their
     # CF-Connecting-IP header (set by Cloudflare) is the visitor's address.
     # Anyone else's is ignored. See app/services/client_ip.py.
