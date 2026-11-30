@@ -1,7 +1,9 @@
+import logging
 from datetime import timedelta
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -9,17 +11,27 @@ from app.core.config import settings
 from app.core.security import (
     DUMMY_HASH,
     create_access_token,
+    decode_access_token,
     hash_password,
     verify_password,
 )
 from app.dependencies import get_current_user, get_db
-from app.models import User
-from app.schemas.auth import GuestChatStatus, LoginRequest, RegisterRequest, TokenResponse
+from app.models import Conversation, User
+from app.schemas.auth import (
+    ClaimGuestRequest,
+    ClaimGuestResponse,
+    GuestChatStatus,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+)
 from app.schemas.user import MeResponse, UserResponse
 from app.services import guests
 from app.services.client_ip import client_ip
 from app.services.guests import GuestChatError
 from app.services.rate_limit import SlidingWindowLimit
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -28,6 +40,10 @@ INVALID_CREDENTIALS = "Incorrect email or password"
 # Guests each client IP may start per hour, so nobody can create endless
 # guests to get around the per-guest limit (the daily cap still applies)
 guest_creation_limit = SlidingWindowLimit(lambda: settings.guest_create_per_hour, window_seconds=3600)
+
+# Claims each client IP may make per minute, so nobody can try token after
+# token quickly (counted in memory, like guest creation)
+claim_guest_limit = SlidingWindowLimit(lambda: settings.claim_guest_per_minute, window_seconds=60)
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -92,6 +108,73 @@ def create_guest(request: Request, db: Session = Depends(get_db)):
     db.add(guest)
     db.commit()
     return TokenResponse(access_token=create_access_token(guest.id, timedelta(hours=settings.guest_token_hours)))
+
+
+@router.post(
+    "/claim-guest",
+    response_model=ClaimGuestResponse,
+    responses={
+        401: {"description": "No valid account token, or guest_token_invalid: the guest token's signature is wrong, "
+                             "it has expired, or it isn't a guest's"},
+        403: {"description": "The caller is a guest: only an account can keep a guest's chats"},
+        429: {"description": "claim_guest_limit_reached: too many claims from this address, with Retry-After"},
+    },
+)
+def claim_guest(
+    body: ClaimGuestRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Move a guest's conversations into the signed-in account, after signing
+    in or creating an account, so the customer carries on where they were.
+
+    The guest token in the body is the proof that the chats are the caller's:
+    only the browser that chatted as that guest has it. No guest id or
+    conversation id is ever taken from the client. All the guest's
+    conversations move, with their messages exactly as they are, and the
+    guest is deleted, so its token stops working. A guest that's already
+    gone (claimed before, or deleted) moves nothing: {"moved": 0}.
+    """
+    # Never log the guest token or the body: the token is a key to the chats
+    retry_after = claim_guest_limit.hit(client_ip(request))
+    if retry_after is not None:
+        raise GuestChatError(
+            429, "claim_guest_limit_reached", "Too many attempts. Please try again in a minute.",
+            retry_after=retry_after,
+        )
+    if current_user.is_guest:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in to an account to keep a guest's chats")
+
+    invalid = GuestChatError(401, "guest_token_invalid", "That guest chat can't be moved to your account.")
+    try:
+        guest_id = decode_access_token(body.guest_token)
+    except jwt.InvalidTokenError:
+        raise invalid
+
+    # One transaction: lock the guest, move its conversations, delete it.
+    # The lock makes everything else that needs this guest wait until the
+    # move is finished: another claim, and the guest starting a conversation
+    # (which then fails, since the guest is gone).
+    guest = db.scalar(select(User).where(User.id == guest_id).with_for_update())
+    if guest is None:
+        # Claimed already (by this request's twin, or earlier), or deleted
+        db.rollback()
+        return ClaimGuestResponse(moved=0)
+    if not guest.is_guest:
+        # A real token, but an account's: accounts are never claimed
+        db.rollback()
+        raise invalid
+
+    moved = db.execute(
+        update(Conversation).where(Conversation.user_id == guest.id).values(user_id=current_user.id)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    db.execute(delete(User).where(User.id == guest.id).execution_options(synchronize_session=False))
+    db.commit()
+    # Ids only
+    logger.info("Guest claimed: guest_id=%s account_id=%s conversations=%s", guest_id, current_user.id, moved)
+    return ClaimGuestResponse(moved=moved)
 
 
 @router.get("/me", response_model=MeResponse)

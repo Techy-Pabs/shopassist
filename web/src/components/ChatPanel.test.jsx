@@ -95,6 +95,10 @@ describe('opening and closing the panel', () => {
     const { user } = setup()
     const panel = await openPanel(user)
     expect(panel).toHaveAttribute('aria-modal', 'true')
+    // Let the panel finish placing focus (the email field, once the guest
+    // chat it tries first has failed), so it can't move focus after the
+    // test does: under load that came late and Tab started from the email
+    await waitFor(() => expect(screen.getByLabelText('Email')).toHaveFocus())
 
     // From the last control, Tab wraps to the first (the close button)
     within(panel).getByRole('link', { name: 'support@loomandlane.example' }).focus()

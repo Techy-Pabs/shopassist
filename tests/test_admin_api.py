@@ -49,13 +49,15 @@ def make_conversation(db):
 
     def _make(user, *messages, started=None, title=None, resolved=False):
         started = started or ago(hours=1)
+        # A guest's conversation and questions are marked as the app marks them
         conversation = Conversation(user_id=user.id, title=title or (messages[0][1] if messages else None),
-                                    created_at=started)
+                                    created_at=started, started_as_guest=user.is_guest)
         db.add(conversation)
         db.flush()
         for i, (role, content, *outcome) in enumerate(messages):
             db.add(Message(conversation_id=conversation.id, role=role, content=content,
-                           outcome=outcome[0] if outcome else None, created_at=started + timedelta(minutes=i)))
+                           outcome=outcome[0] if outcome else None, created_at=started + timedelta(minutes=i),
+                           asked_as_guest=user.is_guest and role == "user"))
         if resolved:
             when = started + timedelta(minutes=len(messages))
             conversation.resolved_at = conversation.last_resolved_at = when

@@ -64,11 +64,10 @@ def questions_left(db: Session, user: User) -> int:
 
 
 def guest_questions_since(db: Session, since: datetime) -> int:
+    # Questions asked as a guest, whoever owns them now: one that moved to an
+    # account when its guest signed in still used today's budget
     return db.scalar(
-        select(func.count(Message.id))
-        .join(Conversation, Conversation.id == Message.conversation_id)
-        .join(User, User.id == Conversation.user_id)
-        .where(User.is_guest, Message.role == "user", Message.created_at >= since)
+        select(func.count(Message.id)).where(Message.asked_as_guest, Message.created_at >= since)
     )
 
 

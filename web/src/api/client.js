@@ -8,7 +8,8 @@
 // the question kept as "failed" when a reply failed (502), or null.
 // kind is one of:
 //   "session-ended"  a call made with a token got 401: the session is over
-//   "unauthorized"   a call made without a token got 401 (e.g. wrong password)
+//   "unauthorized"   a call made without a token got 401 (e.g. wrong password),
+//                    or one made with endsSession: false (see claimGuest)
 //   "validation"     422: fieldErrors maps each field to the server's message
 //   "unavailable"    502: the assistant (or embedding service) didn't answer
 //   "rate-limited"   429: a limit was reached (see code)
@@ -49,9 +50,11 @@ export function createApiClient({ baseUrl, getToken, onSessionEnded, fetchImpl =
   const base = String(baseUrl ?? '').replace(/\/+$/, '')
 
   // body is sent as JSON; form (a FormData, such as a file upload) as
-  // multipart, with the browser setting its Content-Type
-  async function request(method, path, { body, form, auth = true, signal } = {}) {
-    const token = auth ? getToken() : null
+  // multipart, with the browser setting its Content-Type. token: send this
+  // one instead of the session's. endsSession: false when a 401 is about
+  // something else in the request, not the session's token.
+  async function request(method, path, { body, form, auth = true, signal, token: ownToken, endsSession = true } = {}) {
+    const token = auth ? (ownToken ?? getToken()) : null
     const headers = { Accept: 'application/json' }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     if (token) headers.Authorization = `Bearer ${token}`
@@ -86,7 +89,7 @@ export function createApiClient({ baseUrl, getToken, onSessionEnded, fetchImpl =
     if (response.status === 401) {
       // Only a call made WITH a token means the session ended. Without one
       // (signing in), 401 just means the email or password was wrong.
-      if (token) {
+      if (token && endsSession) {
         // With the token used, so a late 401 from a session that has already
         // ended (or been replaced) can be ignored
         onSessionEnded?.(token)
@@ -115,6 +118,14 @@ export function createApiClient({ baseUrl, getToken, onSessionEnded, fetchImpl =
     login: (email, password) => request('POST', '/auth/login', { auth: false, body: { email, password } }),
     register: (email, password) => request('POST', '/auth/register', { auth: false, body: { email, password } }),
     me: () => request('GET', '/auth/me'),
+    // After signing in: move the guest's conversations into the account.
+    // Sent with the account's token before the session switches to it. A
+    // 401 here (guest_token_invalid) is about the guest token, so it must
+    // not sign the account out. { moved } on success.
+    claimGuest: (accountToken, guestToken, { signal } = {}) =>
+      request('POST', '/auth/claim-guest', {
+        token: accountToken, body: { guest_token: guestToken }, endsSession: false, signal,
+      }),
     // Chat without an account: a guest and its token (403 when guest chat is off)
     createGuest: () => request('POST', '/auth/guest', { auth: false }),
     // { enabled }: whether guest chat is on (creates nothing)

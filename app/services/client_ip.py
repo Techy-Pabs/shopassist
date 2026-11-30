@@ -51,8 +51,8 @@ def client_ip(request: Request) -> str:
             # On Render every request should carry it; without it, every
             # visitor would share the proxy's address and one rate limit
             logger.warning(
-                "A request from %s (in TRUSTED_PROXY_NETWORKS) had no valid CF-Connecting-IP header, so the guest "
-                "creation limit uses that address. Expected when running locally; on Render, check the setting.",
+                "A request from %s (in TRUSTED_PROXY_NETWORKS) had no valid CF-Connecting-IP header, so the per-IP "
+                "limits use that address. Expected when running locally; on Render, check the setting.",
                 peer,
             )
             _warned_missing_header = True

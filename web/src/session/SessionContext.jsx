@@ -9,6 +9,10 @@ import { saveConversationId } from '../lib/conversationStore.js'
 const TOKEN_KEY = 'loomlane.token'
 const GUEST_KEY = 'loomlane.guest'
 
+// Signing in waits this long at most for the guest's chats to move over;
+// after that it goes ahead with a fresh chat
+const CLAIM_TIMEOUT_MS = 10_000
+
 // Shown at the top of a new guest chat when the earlier one's token expired
 export const GUEST_ENDED_MESSAGE = 'Your earlier chat has ended, so this is a new one.'
 
@@ -59,6 +63,9 @@ export function SessionProvider({ children, apiUrl = API_URL, fetchImpl }) {
   tokenRef.current = token
   const guestRef = useRef(isGuest)
   guestRef.current = isGuest
+  // The guest token being moved into an account: the move deletes the
+  // guest, so a 401 for it after that is expected, not the session ending
+  const claimingRef = useRef(null)
 
   const signOut = useCallback((reason = null) => {
     storeToken(null)
@@ -87,7 +94,7 @@ export function SessionProvider({ children, apiUrl = API_URL, fetchImpl }) {
         // with an expired token can both come back 401; the second must not
         // treat the new state (a guest that just ended) as an account's.
         onSessionEnded: (usedToken) => {
-          if (usedToken !== tokenRef.current) return
+          if (usedToken !== tokenRef.current || usedToken === claimingRef.current) return
           if (guestRef.current) guestEnded()
           else signOut(SESSION_ENDED_MESSAGE)
         },
@@ -110,10 +117,26 @@ export function SessionProvider({ children, apiUrl = API_URL, fetchImpl }) {
     }
   }, [api])
 
-  const signIn = useCallback((newToken) => {
-    // Signing in replaces a guest: the account starts a fresh chat (the
-    // guest's chat isn't moved to the account)
-    if (guestRef.current) saveConversationId(null)
+  // After signing in or creating an account. A guest's conversations move
+  // into the account first (POST /auth/claim-guest), so the chat reopens the
+  // one that was on screen. If they can't be moved (401, 429, no answer),
+  // signing in still succeeds and starts a fresh chat, with no error.
+  const signIn = useCallback(async (newToken) => {
+    const guestToken = guestRef.current ? tokenRef.current : null
+    let kept = false
+    if (guestToken) {
+      claimingRef.current = guestToken
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), CLAIM_TIMEOUT_MS)
+      try {
+        const result = await api.claimGuest(newToken, guestToken, { signal: controller.signal })
+        kept = result.ok && result.data?.moved > 0
+      } finally {
+        clearTimeout(timer)
+      }
+      if (!kept) saveConversationId(null)
+    }
+    // Replaces the guest token in storage, whatever the claim's result
     storeToken(newToken)
     tokenRef.current = newToken
     guestRef.current = false
@@ -122,7 +145,7 @@ export function SessionProvider({ children, apiUrl = API_URL, fetchImpl }) {
     setUsage(NO_USAGE)
     setNotice(null)
     setGuestNotice(null)
-  }, [])
+  }, [api])
 
   // POST /auth/guest. true when the guest's chat can start; false means
   // not as a guest: the API refused (its reason is kept, to show), or it

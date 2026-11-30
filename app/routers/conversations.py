@@ -3,11 +3,12 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 
-from app.dependencies import get_current_user, get_db, get_user_conversation
+from app.dependencies import credentials_error, get_current_user, get_db, get_user_conversation
 from app.models import Conversation, Message, MessageSource, User
 from app.models.message import STATUS_FAILED, STATUS_SENDING, STATUS_SENT
 from app.schemas.conversation import ConversationCreate, ConversationListItem, ConversationResponse
@@ -70,9 +71,19 @@ def create_conversation(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    conversation = Conversation(user_id=current_user.id, title=body.title if body else None)
+    conversation = Conversation(
+        user_id=current_user.id, title=body.title if body else None, started_as_guest=current_user.is_guest,
+    )
     db.add(conversation)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The user was deleted after their token was checked: a guest whose
+        # chats were just moved to an account (POST /auth/claim-guest) waits
+        # for the move, then finds itself gone. Its token is over, like any
+        # deleted user's.
+        db.rollback()
+        raise credentials_error()
     db.refresh(conversation)
     return conversation
 
@@ -167,7 +178,7 @@ def send_message(
         guests.check_guest_can_send(db, current_user)
     question = Message(
         conversation_id=conversation.id, role="user", content=body.content,
-        status=STATUS_SENDING, sending_since=func.now(),
+        status=STATUS_SENDING, sending_since=func.now(), asked_as_guest=current_user.is_guest,
     )
     db.add(question)
     if conversation.resolved_at is not None:

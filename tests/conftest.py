@@ -159,10 +159,10 @@ def fresh_rate_limits():
     from app.routers import auth
     from app.services import guests
 
-    for limit in (auth.guest_creation_limit, guests.guest_retries):
+    for limit in (auth.guest_creation_limit, auth.claim_guest_limit, guests.guest_retries):
         limit.reset()
     yield
-    for limit in (auth.guest_creation_limit, guests.guest_retries):
+    for limit in (auth.guest_creation_limit, auth.claim_guest_limit, guests.guest_retries):
         limit.reset()
 
 

@@ -237,34 +237,252 @@ describe('signing in instead of a guest', () => {
     expect(screen.getByText('Pickup in Lekki is free.')).toBeVisible()
     expect(input()).toHaveFocus()
   })
+})
 
-  it('signing in replaces the guest and starts a fresh chat, keeping the refused question', async () => {
+const ACCOUNT_TOKEN = { status: 200, body: { access_token: 'account-token', token_type: 'bearer' } }
+const MOVED = { status: 200, body: { moved: 1 } }
+const GUEST_TOKEN_INVALID = { status: 401, body: { detail: "That guest chat can't be moved to your account.", code: 'guest_token_invalid' } }
+// The guest's conversation, as the account loads it after the move
+const GUEST_CONVERSATION = {
+  status: 200,
+  body: [
+    { id: 1, role: 'user', content: 'Is pickup free in Lekki?', status: 'sent', created_at: new Date().toISOString() },
+    { id: 2, role: 'assistant', content: 'Pickup in Lekki is free.', status: 'sent', sources: [], created_at: new Date().toISOString() },
+  ],
+}
+
+// A guest who asked a question, then signs in (or creates an account)
+async function chatThenSignIn(routes, { create = false } = {}) {
+  let me = guestMe()
+  const setupResult = setup(guestRoutes({
+    'GET /auth/me': () => me,
+    'POST /auth/login': ACCOUNT_TOKEN,
+    'POST /auth/register': { status: 201, body: { id: 6, email: 'ada@example.com' } },
+    ...routes,
+  }))
+  const { user } = setupResult
+  await openAsGuest(user)
+  await ask(user)
+  await screen.findByText('Pickup in Lekki is free.')
+  await user.click(screen.getByRole('button', { name: 'Sign in to save your chats' }))
+  if (create) await user.click(screen.getByRole('tab', { name: 'Create account' }))
+
+  me = ACCOUNT_ME
+  await user.type(screen.getByLabelText('Email'), 'ada@example.com')
+  await user.type(screen.getByLabelText('Password'), 'password123')
+  await user.click(screen.getByRole('button', { name: create ? 'Create account and start chatting' : 'Sign in and start chatting' }))
+  return setupResult
+}
+
+const claimCalls = (fetch) => callsTo(fetch, 'POST', '/auth/claim-guest')
+
+async function expectSignedInWithFreshChat() {
+  // The account's welcome, with its history, sign out and every chip
+  expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  expect(screen.queryByText(/Guest chat/)).not.toBeInTheDocument()
+  expect(screen.queryByText('Pickup in Lekki is free.')).not.toBeInTheDocument()
+  // No error, and not signed out
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByText('Your session ended. Please sign in again.')).not.toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Sign in to chat' })).not.toBeInTheDocument()
+  expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
+  expect(window.sessionStorage.getItem(GUEST_KEY)).toBeNull()
+  expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBeNull()
+}
+
+describe("keeping the guest's chat when signing in", () => {
+  it("after signing in, the guest's chats move to the account and the open conversation reopens", async () => {
+    const { fetch } = await chatThenSignIn({ 'POST /auth/claim-guest': MOVED, 'GET /conversations/1/messages': GUEST_CONVERSATION })
+
+    // Carrying on where they were, now as the account
+    expect(await screen.findByText('Pickup in Lekki is free.')).toBeVisible()
+    expect(screen.getByText('Is pickup free in Lekki?')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
+    expect(screen.queryByText(/Guest chat/)).not.toBeInTheDocument()
+    // Claimed once: with the account's token, and the guest's token as the proof
+    expect(claimCalls(fetch)).toHaveLength(1)
+    const [call] = claimCalls(fetch)
+    expect(authHeader(call)).toBe('Bearer account-token')
+    expect(JSON.parse(call[1].body)).toEqual({ guest_token: 'guest-token' })
+    const loaded = callsTo(fetch, 'GET', '/conversations/1/messages')
+    expect(loaded.length).toBeGreaterThan(0)
+    expect(authHeader(loaded.at(-1))).toBe('Bearer account-token')
+    // The guest token is gone; the conversation is kept
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
+    expect(window.sessionStorage.getItem(GUEST_KEY)).toBeNull()
+    expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBe('1')
+  })
+
+  it("after creating an account, the guest's chats move to it too", async () => {
+    const { fetch } = await chatThenSignIn(
+      { 'POST /auth/claim-guest': MOVED, 'GET /conversations/1/messages': GUEST_CONVERSATION },
+      { create: true },
+    )
+
+    expect(await screen.findByText('Pickup in Lekki is free.')).toBeVisible()
+    expect(callsTo(fetch, 'POST', '/auth/register')).toHaveLength(1)
+    expect(claimCalls(fetch)).toHaveLength(1)
+    expect(authHeader(claimCalls(fetch)[0])).toBe('Bearer account-token')
+    expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBe('1')
+  })
+
+  it('the form stays busy while the chats move over', async () => {
+    const claim = deferred()
+    const { fetch } = await chatThenSignIn({ 'POST /auth/claim-guest': () => claim.promise, 'GET /conversations/1/messages': GUEST_CONVERSATION })
+
+    expect(await screen.findByRole('button', { name: 'Signing in…' })).toBeDisabled()
+    // The account's chat doesn't open before the move: it would find the conversation isn't its own yet
+    expect(callsTo(fetch, 'GET', '/conversations/1/messages')).toHaveLength(0)
+
+    await act(async () => claim.resolve(MOVED))
+    expect(await screen.findByText('Pickup in Lekki is free.')).toBeVisible()
+  })
+
+  it.each([
+    ['the guest token is refused (401 guest_token_invalid)', GUEST_TOKEN_INVALID],
+    ['too many claims (429)', refused('claim_guest_limit_reached', 'Too many attempts. Please try again in a minute.', { 'Retry-After': '30' })],
+    ['the API gives no answer', () => new TypeError('Failed to fetch')],
+    ['the API fails (500)', { status: 500, body: { detail: 'Internal Server Error' } }],
+  ])('when the claim fails because %s, signing in still succeeds with a fresh chat and no error', async (_, reply) => {
+    const { fetch } = await chatThenSignIn({ 'POST /auth/claim-guest': reply })
+
+    await expectSignedInWithFreshChat()
+    expect(claimCalls(fetch)).toHaveLength(1)
+  })
+
+  it("a 401 from the claim doesn't sign the account out: it carries on chatting", async () => {
+    const { user, fetch } = await chatThenSignIn({
+      'POST /auth/claim-guest': GUEST_TOKEN_INVALID,
+      'POST /conversations': { status: 201, body: { id: 3, title: null } },
+      'POST /conversations/3/messages': REPLY,
+    })
+    await expectSignedInWithFreshChat()
+
+    await ask(user, 'Do you sell gift cards?')
+
+    expect(await screen.findByText('Pickup in Lekki is free.')).toBeVisible()
+    // The guest asked here first; this question is the account's
+    expect(authHeader(callsTo(fetch, 'POST', '/conversations/3/messages').at(-1))).toBe('Bearer account-token')
+  })
+
+  it('when nothing moved (the guest was already claimed), it starts a fresh chat', async () => {
+    await chatThenSignIn({ 'POST /auth/claim-guest': { status: 200, body: { moved: 0 } } })
+
+    await expectSignedInWithFreshChat()
+  })
+
+  it('a question the guest was refused waits in the message box of the reopened chat', async () => {
     let me = guestMe()
-    const { user } = setup(guestRoutes({
+    setup(guestRoutes({
       'POST /conversations/1/messages': LIMIT,
       'GET /auth/me': () => me,
-      'POST /auth/login': { status: 200, body: { access_token: 'account-token', token_type: 'bearer' } },
+      'POST /auth/login': ACCOUNT_TOKEN,
+      'POST /auth/claim-guest': MOVED,
+      'GET /conversations/1/messages': {
+        status: 200, body: [{ id: 1, role: 'user', content: 'Is delivery free?', status: 'sent', created_at: new Date().toISOString() }],
+      },
     }))
+    const user = userEvent.setup()
     await openAsGuest(user)
     await ask(user, 'Do you sell gift cards?')
     await user.click(await screen.findByRole('button', { name: 'Sign in' }))
-
     me = ACCOUNT_ME
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.type(screen.getByLabelText('Password'), 'password123')
     await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
 
-    // The account's welcome, with its history, sign out and every chip
-    expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
-    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
-    expect(window.sessionStorage.getItem(GUEST_KEY)).toBeNull()
-    expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBeNull() // the guest's chat isn't moved over
-    expect(screen.getByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
-    expect(screen.queryByText(/Guest chat/)).not.toBeInTheDocument()
+    expect(await screen.findByText('Is delivery free?')).toBeVisible()
     expect(screen.queryByText("You've used your 10 guest questions")).not.toBeInTheDocument()
     expect(input()).toBeEnabled()
     expect(input()).toHaveValue('Do you sell gift cards?')
+  })
+
+  it("a guest request that comes back 401 during the move (the guest is gone) doesn't spoil it", async () => {
+    let me = guestMe()
+    const pending = deferred()
+    const claim = deferred()
+    const { fetch } = setup(guestRoutes({
+      'GET /auth/me': () => me,
+      'POST /conversations/1/messages': () => pending.promise,
+      'POST /auth/login': ACCOUNT_TOKEN,
+      'POST /auth/claim-guest': () => claim.promise,
+      'GET /conversations/1/messages': GUEST_CONVERSATION,
+    }))
+    const user = userEvent.setup()
+    await openAsGuest(user)
+    // A question still waiting for its reply when the guest signs in
+    await ask(user)
+    await user.click(screen.getByRole('button', { name: 'Sign in to save your chats' }))
+    me = ACCOUNT_ME
+    await user.type(screen.getByLabelText('Email'), 'ada@example.com')
+    await user.type(screen.getByLabelText('Password'), 'password123')
+    await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
+    await waitFor(() => expect(claimCalls(fetch)).toHaveLength(1))
+
+    // The move deleted the guest, so its waiting request is refused...
+    await act(async () => pending.resolve({ status: 401, body: { detail: 'Could not validate credentials' } }))
+    // ...and then the move finishes
+    await act(async () => claim.resolve(MOVED))
+
+    expect(await screen.findByText('Pickup in Lekki is free.')).toBeVisible()
+    expect(screen.queryByText('Your earlier chat has ended, so this is a new one.')).not.toBeInTheDocument()
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
+    expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBe('1')
+    expect(callsTo(fetch, 'POST', '/auth/guest')).toHaveLength(1) // no new guest started
+  })
+
+  it('a claim with no answer after 10 seconds: signing in goes ahead with a fresh chat and no guest token', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let me = guestMe()
+      const { fetch } = setup(guestRoutes({
+        'GET /auth/me': () => me,
+        'POST /auth/login': ACCOUNT_TOKEN,
+        // Never answers; gives up when aborted, as a real fetch does
+        'POST /auth/claim-guest': (init) => new Promise((_, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+        }),
+      }))
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await openAsGuest(user)
+      await ask(user)
+      await screen.findByText('Pickup in Lekki is free.')
+      await user.click(screen.getByRole('button', { name: 'Sign in to save your chats' }))
+      me = ACCOUNT_ME
+      await user.type(screen.getByLabelText('Email'), 'ada@example.com')
+      await user.type(screen.getByLabelText('Password'), 'password123')
+      await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
+      await waitFor(() => expect(claimCalls(fetch)).toHaveLength(1))
+
+      // Just under 10 seconds: still waiting for the move
+      await act(async () => vi.advanceTimersByTime(9_000))
+      expect(screen.getByRole('button', { name: 'Signing in…' })).toBeDisabled()
+      expect(window.sessionStorage.getItem(GUEST_KEY)).toBe('1')
+
+      await act(async () => vi.advanceTimersByTime(1_000))
+
+      await expectSignedInWithFreshChat()
+      expect(claimCalls(fetch)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('signing in with no guest token makes no claim', async () => {
+    // Guest chat is off, so the chat opens on sign in, with no guest
+    const fetch = fakeFetch({ 'POST /auth/login': ACCOUNT_TOKEN, 'GET /auth/me': ACCOUNT_ME })
+    const user = userEvent.setup()
+    render(<App fetchImpl={fetch} />)
+    await user.click(launcherButton())
+    await user.type(await screen.findByLabelText('Email'), 'ada@example.com')
+    await user.type(screen.getByLabelText('Password'), 'password123')
+    await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
+
+    expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
+    expect(claimCalls(fetch)).toHaveLength(0)
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
   })
 })
 
