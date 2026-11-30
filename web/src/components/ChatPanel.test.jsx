@@ -152,6 +152,21 @@ describe('signing in', () => {
     expect(screen.getByLabelText('Password')).not.toHaveAttribute('aria-invalid')
   })
 
+  it('too many attempts: says how long to wait, from Retry-After', async () => {
+    const { user } = setup({ 'POST /auth/login': {
+      status: 429, headers: { 'Retry-After': '600' },
+      body: { detail: 'Too many sign-in attempts. Please wait a while and try again.', code: 'login_rate_limited' },
+    } })
+    await openPanel(user)
+
+    await fillIn(user, 'ada@example.com', 'password123')
+    await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Try again in about 10 minutes.')
+    expect(screen.queryByText(/Your session ended/)).not.toBeInTheDocument()
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull()
+  })
+
   it('shows a clear message when the API can\'t be reached', async () => {
     const { user } = setup({ 'POST /auth/login': () => new TypeError('Failed to fetch') })
     await openPanel(user)
@@ -222,6 +237,41 @@ describe('creating an account', () => {
     await waitFor(() => expect(password).toHaveAttribute('aria-invalid', 'true'))
     expect(password).toHaveAccessibleDescription('String should have at least 8 characters At least 8 characters.')
     expect(callsTo(fetch, 'POST', '/auth/login')).toHaveLength(0)
+  })
+
+  it('too many sign-ups: says how long to wait, and never tries to sign in', async () => {
+    const { user, fetch } = setup({
+      'POST /auth/register': {
+        status: 429, headers: { 'Retry-After': '3540' },
+        body: { detail: 'Too many sign-ups were tried from your connection. Please try again later.', code: 'register_rate_limited' },
+      },
+    })
+    await openPanel(user)
+    await user.click(screen.getByRole('tab', { name: 'Create account' }))
+
+    await fillIn(user, 'new@example.com', 'password123')
+    await user.click(screen.getByRole('button', { name: 'Create account and start chatting' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Try again in about an hour.')
+    expect(screen.getByLabelText('Email')).not.toHaveAttribute('aria-invalid')
+    expect(callsTo(fetch, 'POST', '/auth/login')).toHaveLength(0)
+  })
+
+  it('creating an account, then too many sign ins: the wait for signing in', async () => {
+    const { user } = setup({
+      'POST /auth/register': { status: 201, body: { id: 7, email: 'new@example.com', role: 'customer' } },
+      'POST /auth/login': {
+      status: 429, headers: { 'Retry-After': '600' },
+      body: { detail: 'Too many sign-in attempts. Please wait a while and try again.', code: 'login_rate_limited' },
+    },
+    })
+    await openPanel(user)
+    await user.click(screen.getByRole('tab', { name: 'Create account' }))
+
+    await fillIn(user, 'new@example.com', 'password123')
+    await user.click(screen.getByRole('button', { name: 'Create account and start chatting' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Try again in about 10 minutes.')
   })
 
   it('an email already in use shows under the email field', async () => {

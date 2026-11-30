@@ -8,11 +8,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.config import settings
+from app.core.errors import ApiError
 from app.db.checks import check_embedding_dimensions
 from app.db.session import engine
 from app.routers import admin, auth, conversations
 from app.routers.conversations import ReplyFailed, ReplyInProgress
-from app.services.guests import GuestChatError
 
 # Show INFO logs from our own modules (e.g. which AI model answered)
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
@@ -52,8 +52,8 @@ async def reject_oversized_uploads(request: Request, call_next):
     return await call_next(request)
 
 
-@app.exception_handler(GuestChatError)
-def guest_chat_error_handler(request: Request, exc: GuestChatError):
+@app.exception_handler(ApiError)
+def api_error_handler(request: Request, exc: ApiError):
     # "code" lets the frontend show the right state; "detail" is readable
     headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code}, headers=headers)

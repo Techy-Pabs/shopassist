@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import ApiError
 from app.core.security import (
     DUMMY_HASH,
     create_access_token,
@@ -28,7 +29,6 @@ from app.schemas.auth import (
 from app.schemas.user import MeResponse, UserResponse
 from app.services import guests
 from app.services.client_ip import client_ip
-from app.services.guests import GuestChatError
 from app.services.rate_limit import SlidingWindowLimit
 
 logger = logging.getLogger(__name__)
@@ -45,9 +45,43 @@ guest_creation_limit = SlidingWindowLimit(lambda: settings.guest_create_per_hour
 # token quickly (counted in memory, like guest creation)
 claim_guest_limit = SlidingWindowLimit(lambda: settings.claim_guest_per_minute, window_seconds=60)
 
+# Login attempts each client IP may make per minute, counting every attempt
+login_ip_limit = SlidingWindowLimit(lambda: settings.login_per_minute_per_ip, window_seconds=60)
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register(body: RegisterRequest, db: Session = Depends(get_db)):
+# Failed logins per email. Each attempt is counted before the password is
+# checked, in one locked step, so attempts sent at the same moment can't all
+# slip under the limit; a successful login then clears the email's count.
+# Every email typed is counted, whether or not it has an account, so the
+# limit can't reveal which emails are registered. The account itself is never
+# locked. The emails are only held in memory, briefly, and never logged.
+login_email_limit = SlidingWindowLimit(
+    lambda: settings.login_failures_per_email,
+    window_seconds=lambda: settings.login_failure_window_minutes * 60,
+)
+
+# One message for both login limits, whoever's email it is
+LOGIN_LIMITED_MESSAGE = "Too many sign-in attempts. Please wait a while and try again."
+
+# Accounts each client IP may try to create per hour, counting every attempt
+# (an email that's already registered counts too, which also slows anyone
+# using register to test which emails have accounts)
+register_limit = SlidingWindowLimit(lambda: settings.register_per_hour_per_ip, window_seconds=3600)
+
+
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={429: {"description": "register_rate_limited: too many accounts tried from this address, with Retry-After"}},
+)
+def register(body: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    retry_after = register_limit.hit(client_ip(request))
+    if retry_after is not None:
+        raise ApiError(
+            429, "register_rate_limited", "Too many sign-ups were tried from your connection. Please try again later.",
+            retry_after=retry_after,
+        )
+
     if db.scalar(select(User).where(User.email == body.email)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Email already registered")
 
@@ -64,8 +98,23 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)):
     return user
 
 
-@router.post("/login", response_model=TokenResponse)
-def login(body: LoginRequest, db: Session = Depends(get_db)):
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    responses={429: {"description": "login_rate_limited: too many attempts from this address, or failures for this "
+                                    "email, with Retry-After"}},
+)
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    # Both limits are checked before the database is read, so the answer is
+    # the same whether or not the email has an account. body.email is
+    # already trimmed and lowercased (LoginRequest), so "Ada@Example.com "
+    # and "ada@example.com" share one count.
+    retry_after = login_ip_limit.hit(client_ip(request))
+    if retry_after is None:
+        retry_after = login_email_limit.hit(body.email)
+    if retry_after is not None:
+        raise ApiError(429, "login_rate_limited", LOGIN_LIMITED_MESSAGE, retry_after=retry_after)
+
     user = db.scalar(select(User).where(User.email == body.email))
 
     if user is None:
@@ -74,6 +123,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     if not verify_password(body.password, user.hashed_password):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, INVALID_CREDENTIALS)
 
+    login_email_limit.clear(body.email)
     return TokenResponse(access_token=create_access_token(user.id))
 
 
@@ -99,7 +149,7 @@ def create_guest(request: Request, db: Session = Depends(get_db)):
     # The IP is only held in memory, briefly, never saved
     retry_after = guest_creation_limit.hit(client_ip(request))
     if retry_after is not None:
-        raise GuestChatError(
+        raise ApiError(
             429, "guest_create_limit_reached",
             "Too many guest chats were started from your connection. Please try again later, or sign in.",
             retry_after=retry_after,
@@ -139,14 +189,14 @@ def claim_guest(
     # Never log the guest token or the body: the token is a key to the chats
     retry_after = claim_guest_limit.hit(client_ip(request))
     if retry_after is not None:
-        raise GuestChatError(
+        raise ApiError(
             429, "claim_guest_limit_reached", "Too many attempts. Please try again in a minute.",
             retry_after=retry_after,
         )
     if current_user.is_guest:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in to an account to keep a guest's chats")
 
-    invalid = GuestChatError(401, "guest_token_invalid", "That guest chat can't be moved to your account.")
+    invalid = ApiError(401, "guest_token_invalid", "That guest chat can't be moved to your account.")
     try:
         guest_id = decode_access_token(body.guest_token)
     except jwt.InvalidTokenError:

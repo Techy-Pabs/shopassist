@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import ApiError
 from app.models import Conversation, Message, User
 from app.services.admin_queries import range_bounds
 from app.services.rate_limit import SlidingWindowLimit
@@ -29,18 +30,6 @@ PACE_WINDOW = timedelta(minutes=1)
 guest_retries = SlidingWindowLimit(lambda: settings.guest_messages_per_minute, window_seconds=PACE_WINDOW.total_seconds())
 
 
-class GuestChatError(Exception):
-    """Sent to the client as {"detail": message, "code": code}, with
-    Retry-After when waiting would help (see app/main.py)."""
-
-    def __init__(self, status_code: int, code: str, message: str, retry_after: int | None = None):
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-        self.retry_after = retry_after
-
-
 def now() -> datetime:
     # A function, so tests can move "now" to either side of midnight
     return datetime.now(settings.store_zone)
@@ -48,7 +37,7 @@ def now() -> datetime:
 
 def ensure_guest_chat_on() -> None:
     if not settings.guest_chat_enabled:
-        raise GuestChatError(403, "guest_chat_disabled", "Guest chat is turned off. Sign in or create an account to chat.")
+        raise ApiError(403, "guest_chat_disabled", "Guest chat is turned off. Sign in or create an account to chat.")
 
 
 def questions_used(db: Session, user: User) -> int:
@@ -72,7 +61,7 @@ def guest_questions_since(db: Session, since: datetime) -> int:
 
 
 def check_guest_can_send(db: Session, user: User, retrying: Message | None = None) -> None:
-    """Raise GuestChatError if this guest may not send another message now,
+    """Raise ApiError if this guest may not send another message now,
     or, with retrying, ask again for the reply to that saved question.
 
     The same three limits apply to both, and a retry is never counted as a
@@ -92,7 +81,7 @@ def check_guest_can_send(db: Session, user: User, retrying: Message | None = Non
     already_counted = 1 if retrying is not None else 0
 
     if questions_used(db, user) - already_counted >= settings.guest_message_limit:
-        raise GuestChatError(
+        raise ApiError(
             429, "guest_limit_reached",
             f"You've used your {settings.guest_message_limit} guest questions. "
             "Create a free account or sign in to keep chatting.",
@@ -101,7 +90,7 @@ def check_guest_can_send(db: Session, user: User, retrying: Message | None = Non
     current = now()
     _, today, tomorrow = range_bounds("today", settings.store_zone, current)
     if guest_questions_since(db, today) >= settings.guest_daily_limit:
-        raise GuestChatError(
+        raise ApiError(
             429, "guest_daily_limit_reached",
             "Guest chat is busy today. Sign in or create a free account to keep going, or try again tomorrow.",
             retry_after=math.ceil((tomorrow - current).total_seconds()),
@@ -118,7 +107,7 @@ def check_guest_can_send(db: Session, user: User, retrying: Message | None = Non
     ).all()
     leaving = sorted([(t + PACE_WINDOW - db_now).total_seconds() for t in sent] + guest_retries.recent(str(user.id)))
     if len(leaving) >= settings.guest_messages_per_minute:
-        raise GuestChatError(
+        raise ApiError(
             429, "guest_too_fast",
             "You're sending messages very quickly. Please wait a moment and try again.",
             retry_after=max(1, math.ceil(leaving[0])),

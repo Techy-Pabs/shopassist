@@ -557,10 +557,8 @@ def test_refused_hits_dont_count():
     assert limit.hit("a") is None
 
 
-def test_old_keys_are_dropped_so_memory_stays_small(monkeypatch):
-    from app.services import rate_limit
-
-    monkeypatch.setattr(rate_limit, "_SWEEP_ABOVE", 3)
+def test_old_keys_are_dropped_so_memory_stays_small():
+    # Expired keys are swept on the next hit (more in tests/test_rate_limit.py)
     clock = Clock()
     limit = SlidingWindowLimit(lambda: 5, window_seconds=60, clock=clock)
     for key in "abcd":

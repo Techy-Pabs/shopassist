@@ -235,6 +235,23 @@ describe('who gets in', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Incorrect email or password')
   })
 
+  it('too many attempts: says how long to wait, from Retry-After', async () => {
+    const { user } = open('/admin', {
+      'POST /auth/login': {
+        status: 429, headers: { 'Retry-After': '840' },
+        body: { detail: 'Too many sign-in attempts. Please wait a while and try again.', code: 'login_rate_limited' },
+      },
+    }, { token: null })
+    await heading('Sign in to the dashboard')
+
+    await user.type(screen.getByLabelText('Email'), 'abraham@example.com')
+    await user.type(screen.getByLabelText('Password'), 'wrong')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Try again in about 14 minutes.')
+    expect(window.sessionStorage.getItem(ADMIN_TOKEN_KEY)).toBeNull()
+  })
+
   it('a customer sees "This area is for store admins" and a way back to the store', async () => {
     open('/admin', { 'GET /auth/me': CUSTOMER }, { token: 'customer-token' })
 
