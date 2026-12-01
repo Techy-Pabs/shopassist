@@ -39,7 +39,7 @@ export default function GuestLimitCard({ kind, limit, onCreate, onSignIn, takeFo
         </button>
       </div>
       <p className="m-0 text-label-relaxed text-ink-muted">
-        Or email <a href={`mailto:${store.supportEmail}`}>{store.supportEmail}</a>
+        Or email <a href={`mailto:${store.supportEmail}`} className="tap-target">{store.supportEmail}</a>
       </p>
     </div>
   )

@@ -27,8 +27,3 @@ class ConversationListItem(BaseModel):
     # True when the latest message is a question whose reply failed: the chat
     # shows "Waiting for a reply"
     last_message_failed: bool
-    # Kept so a chat built before last_reply_preview keeps working while both
-    # are deployed: the latest message, whoever wrote it, as before
-    last_message_preview: str | None = Field(
-        deprecated="Use last_reply_preview and last_message_failed. The latest message, which may be the customer's own question.",
-    )

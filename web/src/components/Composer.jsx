@@ -70,7 +70,7 @@ export default function Composer({ value, onChange, onSend, onSignOut, waiting, 
       ) : (
         <div className="flex items-center justify-between gap-3">
           <p className="m-0 min-w-0 text-caption font-normal text-ink-muted">
-            An AI assistant. For a specific order, email <a href={`mailto:${store.supportEmail}`}>{store.supportEmail}</a>
+            An AI assistant. For a specific order, email <a href={`mailto:${store.supportEmail}`} className="tap-target">{store.supportEmail}</a>
           </p>
           {onSignOut && (
             // Styled like the footer's link: small text, but a full size touch

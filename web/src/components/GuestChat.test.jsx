@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import App from '../App.jsx'
 import { authHeader, callsTo, deferred, fakeFetch } from '../test/fakeApi.js'
 import { launcherButton } from '../test/launcher.js'
+import { WELCOME_OUTLINE, welcomeOutline } from '../test/welcome.js'
 
 const TOKEN_KEY = 'loomlane.token'
 const GUEST_KEY = 'loomlane.guest'
@@ -65,15 +66,34 @@ describe('starting as a guest', () => {
     await waitFor(() => expect(input()).toHaveFocus())
   })
 
-  it('shows the guest welcome: the demo note, the greeting and the chips', async () => {
+  it("shows the same welcome as an account's, in the same order, with one greeting", async () => {
     const { user } = setup()
     await openAsGuest(user)
-    const dialog = panel()
 
-    expect(within(dialog).getByText(/This is a demo with a limited knowledge base/)).toBeInTheDocument()
-    expect(within(dialog).getByText('Hi! Ask me anything about delivery, returns or sizing. No account needed.')).toBeInTheDocument()
-    const chips = within(within(dialog).getByRole('group', { name: 'Popular questions' })).getAllByRole('button')
-    expect(chips.map((chip) => chip.textContent)).toEqual(['Delivery to my state', 'How do returns work?', 'Help me find my size', 'Can I pay on delivery?'])
+    const { welcome, outline } = await welcomeOutline()
+    expect(outline).toEqual(WELCOME_OUTLINE)
+    expect(welcome.compareDocumentPosition(input()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(panel()).getAllByText(/limited knowledge base/)).toHaveLength(1)
+  })
+
+  it('a guest who signs in sees exactly the same welcome', async () => {
+    let me = guestMe()
+    const { user } = setup(guestRoutes({
+      'GET /auth/me': () => me,
+      'POST /auth/login': { status: 200, body: { access_token: 'account-token', token_type: 'bearer' } },
+      'POST /auth/claim-guest': { status: 200, body: { moved: 0 } },
+    }))
+    await openAsGuest(user)
+    const asGuest = (await welcomeOutline()).outline
+
+    await user.click(screen.getByRole('button', { name: 'Sign in to save your chats' }))
+    me = { status: 200, body: { id: 6, email: 'ada@example.com', role: 'customer', is_guest: false, questions_left: null, question_limit: null } }
+    await user.type(screen.getByLabelText('Email'), 'ada@example.com')
+    await user.type(screen.getByLabelText('Password'), 'password123')
+    await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
+    await screen.findByRole('button', { name: 'Conversation history' })
+
+    expect((await welcomeOutline()).outline).toEqual(asGuest)
   })
 
   it('the footer shows the questions left and a way to sign in; guests have no history or sign out', async () => {
@@ -276,9 +296,9 @@ async function chatThenSignIn(routes, { create = false } = {}) {
 const claimCalls = (fetch) => callsTo(fetch, 'POST', '/auth/claim-guest')
 
 async function expectSignedInWithFreshChat() {
-  // The account's welcome, with its history, sign out and every chip
-  expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
+  // The account's welcome, with its history and sign out
+  expect(await screen.findByRole('heading', { name: 'Hello, how can we help?' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   expect(screen.queryByText(/Guest chat/)).not.toBeInTheDocument()
   expect(screen.queryByText('Pickup in Lekki is free.')).not.toBeInTheDocument()
@@ -479,7 +499,7 @@ describe("keeping the guest's chat when signing in", () => {
     await user.type(screen.getByLabelText('Password'), 'password123')
     await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
 
-    expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
     expect(claimCalls(fetch)).toHaveLength(0)
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('account-token')
   })
@@ -596,7 +616,7 @@ describe('when a guest chat is refused or fails', () => {
     await user.type(screen.getByLabelText('Password'), 'password123')
     await user.click(screen.getByRole('button', { name: 'Sign in and start chatting' }))
 
-    expect(await screen.findByRole('button', { name: "Where's my order?" })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: "Guest chat isn't available" })).not.toBeInTheDocument()
   })
 

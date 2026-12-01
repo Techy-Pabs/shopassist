@@ -41,7 +41,11 @@ export default function SiteFooter() {
           <a href={`mailto:${store.supportEmail}`} className="text-surface-100 hover:text-sand">
             {store.supportEmail}
           </a>
-          <span>WhatsApp {store.whatsappNumber}</span>
+          {store.whatsapp && (
+            <a href={store.whatsapp.url} className="text-surface-100 hover:text-sand">
+              WhatsApp {store.whatsapp.number}
+            </a>
+          )}
           <span className="text-sand">{footer.pickup}</span>
         </div>
       </div>

@@ -35,13 +35,10 @@ function GuestStart() {
   )
 }
 
-// The header's subtitle follows the chat, as in the mockups
-const SUBTITLES = {
-  connecting: 'Connecting',
-  typing: 'Typing',
-  unavailable: 'AI assistant',
-  ready: 'AI assistant, replies in seconds',
-}
+// The header's subtitle: the same in every state (signed out, waking,
+// typing, unavailable), so it never promises "replies in seconds" when the
+// API is waking or down. What the chat is doing shows in the chat itself.
+export const SUBTITLE = 'AI assistant'
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -67,7 +64,7 @@ export default function ChatPanel({ onClose }) {
   const [chatKey, setChatKey] = useState(0)
   // Where focus goes after switching views
   const [focusNext, setFocusNext] = useState(null)
-  // What the chat is doing, for the header (see ChatView)
+  // What the chat is doing (see ChatView): history waits while it connects
   const [chatStatus, setChatStatus] = useState('ready')
 
   useEffect(() => {
@@ -168,7 +165,7 @@ export default function ChatPanel({ onClose }) {
       ) : (
         <PanelHeader
           titleId={titleId}
-          subtitle={isSignedIn && !signInMode ? SUBTITLES[chatStatus] : 'AI assistant'}
+          subtitle={SUBTITLE}
           onClose={onClose}
           // Accounts only (guests have no history), and not while the
           // assistant is waking: there is nothing to list yet

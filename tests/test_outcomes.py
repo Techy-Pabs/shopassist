@@ -125,11 +125,13 @@ def test_a_reply_that_cant_answer_is_saved_as_no_info(db, chat, knowledge, fake_
 
 def test_retry_saves_the_outcome_and_sources_too(client, db, chat, knowledge, fake_ai):
     fake_ai.fail = True
-    assert chat("How long do I have to return something?").status_code == 502
+    failed = chat("How long do I have to return something?")
+    assert failed.status_code == 502
     fake_ai.fail = False
     fake_ai.reply = "I don't have information about that."
 
-    response = client.post(f"/conversations/{chat.conversation_id}/retry", headers=chat.headers)
+    message_id = failed.json()["message_id"]
+    response = client.post(f"/conversations/{chat.conversation_id}/messages/{message_id}/retry", headers=chat.headers)
 
     assert response.status_code == 201
     reply = latest_reply(db, chat.conversation_id)

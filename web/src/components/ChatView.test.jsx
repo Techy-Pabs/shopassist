@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import App from '../App.jsx'
 import { callsTo, deferred, fakeFetch } from '../test/fakeApi.js'
 import { POLL_EVERY } from './ChatView.jsx'
-import { DEMO_NOTE, GREETING, SUGGESTIONS } from './WelcomeScreen.jsx'
+import { DEMO_NOTE } from './WelcomeScreen.jsx'
+import { WELCOME_OUTLINE, welcomeOutline } from '../test/welcome.js'
 import { launcherButton } from '../test/launcher.js'
 
 const TOKEN_KEY = 'loomlane.token'
@@ -38,25 +39,28 @@ async function ask(user, text) {
 }
 
 describe('the welcome screen', () => {
-  it('greets, offers five suggestions, and focuses the input', async () => {
+  it('greets once: the heading, what it can help with, the demo note, the chips, then the input', async () => {
     const { user } = setup()
     await openChat(user)
 
-    expect(await screen.findByRole('heading', { name: 'Hello, how can we help?' })).toBeInTheDocument()
-    expect(screen.getByText(GREETING)).toBeInTheDocument()
-    expect(screen.getByText(DEMO_NOTE)).toHaveClass('text-caption', 'text-ink-muted')
-    // Above the chips at every size; on desktop the heading is the smaller
-    // heading style so the note and all five chips fit in the panel
-    const note = screen.getByText(DEMO_NOTE)
-    expect(note.compareDocumentPosition(screen.getByRole('group', { name: 'Popular questions' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(note).not.toHaveClass('sm:order-last')
-    expect(screen.getByRole('heading', { name: 'Hello, how can we help?' })).toHaveClass('text-heading-welcome', 'sm:text-heading')
-    expect(DEMO_NOTE).toBe(
-      "This is a demo with a limited knowledge base. I can answer questions about Loom & Lane's delivery, returns, sizing and products.",
-    )
-    const chips = within(screen.getByRole('group', { name: 'Popular questions' })).getAllByRole('button')
-    expect(chips.map((chip) => chip.textContent)).toEqual(SUGGESTIONS)
+    const { welcome, outline } = await welcomeOutline()
+    expect(outline).toEqual(WELCOME_OUTLINE)
+    // The input comes after the welcome, and it has focus
+    expect(welcome.compareDocumentPosition(input()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(input()).toHaveFocus()
+    // The demo note appears once in the panel
+    expect(within(screen.getByRole('dialog')).getAllByText(DEMO_NOTE)).toHaveLength(1)
+    expect(screen.getByText(DEMO_NOTE)).toHaveClass('text-caption', 'text-ink-muted')
+    // On desktop the heading is the smaller heading style, so it all fits
+    expect(screen.getByRole('heading', { name: 'Hello, how can we help?' })).toHaveClass('text-heading-welcome', 'sm:text-heading')
+  })
+
+  it('offers no chip about orders, which the assistant can\'t look up', async () => {
+    const { user } = setup()
+    await openChat(user)
+
+    const chips = within(await screen.findByRole('group', { name: 'Popular questions' })).getAllByRole('button')
+    expect(chips.map((chip) => chip.textContent).filter((label) => /order/i.test(label))).toEqual([])
   })
 
   it('a suggestion chip sends exactly its label', async () => {
@@ -74,7 +78,7 @@ describe('the welcome screen', () => {
     const { user } = setup({ 'POST /conversations/42/messages': reply('Track it from your confirmation email.') })
     await openChat(user)
 
-    const chip = await screen.findByRole('button', { name: "Where's my order?" })
+    const chip = await screen.findByRole('button', { name: 'Delivery to my state' })
     chip.focus()
     await user.keyboard('{Enter}')
 
@@ -448,6 +452,8 @@ describe('waking the API', () => {
 
     await act(async () => vi.advanceTimersByTime(3_000))
     expect(screen.getByRole('heading', { name: 'Getting the assistant ready' })).toBeInTheDocument()
+    // Email only while no WhatsApp number is set
+    expect(screen.getByText(/In a hurry\?/)).toHaveTextContent('In a hurry? Email support@loomandlane.example.')
     expect(screen.getByRole('progressbar', { name: 'Time waited' })).toHaveAttribute('aria-valuenow', '1')
 
     await act(async () => vi.advanceTimersByTime(37_000)) // 40 of 90 seconds
@@ -480,9 +486,9 @@ describe('waking the API', () => {
     const card = screen.getByRole('alert')
     expect(card).toHaveTextContent('The assistant is unavailable right now')
     expect(card).not.toHaveTextContent('Your question is saved') // nothing was asked yet
-    // A placeholder number: shown as text, not a link
-    expect(within(card).getByText('WhatsApp +234 800 000 0000')).toBeInTheDocument()
-    expect(within(card).queryByRole('link')).not.toBeInTheDocument()
+    // No VITE_WHATSAPP_NUMBER in the tests: email only, and no number
+    expect(within(card).getByRole('link', { name: 'Email us' })).toHaveAttribute('href', 'mailto:support@loomandlane.example')
+    expect(card).not.toHaveTextContent(/WhatsApp/)
     await user.click(within(card).getByRole('button', { name: 'Try again' }))
     expect(callsTo(fetch, 'GET', '/health')).toHaveLength(2)
   })
@@ -581,52 +587,63 @@ describe('signing out', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Sign out' }))
 
-    expect(await screen.findByText('Hi! Ask me anything about delivery, returns or sizing. No account needed.')).toBeInTheDocument()
+    expect(await screen.findByText(/Guest chat · 10 questions left/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Hello, how can we help?' })).toBeInTheDocument()
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('guest-token')
     expect(window.sessionStorage.getItem(CONVERSATION_KEY)).toBeNull()
   })
 })
 
-describe('the header follows the chat', () => {
+describe('the header subtitle stays the same in every state', () => {
   afterEach(() => vi.useRealTimers())
   const subtitle = () => screen.getByRole('heading', { name: 'Loom & Lane' }).nextElementSibling
+  const SAME = /^AI assistant$/
 
-  it('says "Typing" while a reply is on its way', async () => {
+  it('ready, while a reply is on its way, and after it', async () => {
     const pending = deferred()
     const { user } = setup({ 'POST /conversations/42/messages': () => pending.promise })
     await openChat(user)
-    expect(subtitle()).toHaveTextContent('AI assistant, replies in seconds')
+    expect(subtitle()).toHaveTextContent(SAME)
 
     await ask(user, 'Do you deliver to Kano?')
-    expect(subtitle()).toHaveTextContent(/^Typing$/)
+    expect(subtitle()).toHaveTextContent(SAME)
 
     await act(async () => pending.resolve(reply('Yes, in 3 to 5 business days.')))
-    expect(subtitle()).toHaveTextContent('AI assistant, replies in seconds')
+    expect(subtitle()).toHaveTextContent(SAME)
   })
 
-  it('says only "AI assistant" when the assistant is unavailable', async () => {
+  it('when the assistant is unavailable', async () => {
     const { user } = setup({ 'POST /conversations/42/messages': { status: 502, body: { detail: 'The assistant is unavailable right now.' } } })
     await openChat(user)
 
     await ask(user, 'Do you deliver to Port Harcourt?')
 
     await screen.findByText('Not sent')
-    expect(subtitle()).toHaveTextContent(/^AI assistant$/)
+    expect(subtitle()).toHaveTextContent(SAME)
   })
 
-  it('says "Connecting" while waking, without the history button', async () => {
+  it('while waking (without the history button) and once awake', async () => {
     const pending = deferred()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { user } = setup({ 'GET /health': () => pending.promise }, { userOptions: { advanceTimers: vi.advanceTimersByTime } })
     await openChat(user)
 
     await act(async () => vi.advanceTimersByTime(3_000))
-    expect(subtitle()).toHaveTextContent(/^Connecting$/)
+    expect(subtitle()).toHaveTextContent(SAME)
     expect(screen.queryByRole('button', { name: 'Conversation history' })).not.toBeInTheDocument()
 
     await act(async () => pending.resolve({ status: 200, body: { status: 'ok' } }))
-    expect(subtitle()).toHaveTextContent('AI assistant, replies in seconds')
+    expect(subtitle()).toHaveTextContent(SAME)
     expect(screen.getByRole('button', { name: 'Conversation history' })).toBeInTheDocument()
+  })
+
+  it('when signed out, on the sign in form', async () => {
+    const user = userEvent.setup()
+    render(<App fetchImpl={fakeFetch({})} />) // no token; guest chat answers "off"
+    await user.click(launcherButton())
+
+    await screen.findByLabelText('Email')
+    expect(subtitle()).toHaveTextContent(SAME)
   })
 })
 

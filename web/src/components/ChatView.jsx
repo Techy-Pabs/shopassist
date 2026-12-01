@@ -380,7 +380,6 @@ export default function ChatView({ inputRef, onStatus, onSignIn }) {
               send(label)
             }}
             disabled={waiting}
-            guest={isGuest}
             notice={isGuest ? guest.notice : null}
           />
         ) : (
