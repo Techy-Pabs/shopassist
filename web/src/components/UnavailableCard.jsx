@@ -1,6 +1,9 @@
 import { store } from '../config/store.js'
 import { AlertIcon } from './Icons.jsx'
 
+const contactLink =
+  'inline-flex h-control items-center rounded-sm border border-line-strong px-4.5 text-body-small font-semibold text-ink no-underline'
+
 // Shown when the assistant doesn't answer (502, no response, or the
 // service didn't wake). Try again repeats what failed.
 export default function UnavailableCard({ onRetry, questionSaved = true }) {
@@ -27,16 +30,13 @@ export default function UnavailableCard({ onRetry, questionSaved = true }) {
         >
           Try again
         </button>
-        {store.whatsappUrl ? (
-          <a
-            href={store.whatsappUrl}
-            className="inline-flex h-control items-center rounded-sm border border-line-strong px-4.5 text-body-small font-semibold text-ink no-underline"
-          >
+        <a href={`mailto:${store.supportEmail}`} className={contactLink}>
+          Email us
+        </a>
+        {store.whatsapp && (
+          <a href={store.whatsapp.url} className={contactLink}>
             WhatsApp us
           </a>
-        ) : (
-          // A placeholder number: shown as text, not a link (see store.js)
-          <span className="text-body-small font-semibold text-ink">WhatsApp {store.whatsappNumber}</span>
         )}
       </div>
     </div>

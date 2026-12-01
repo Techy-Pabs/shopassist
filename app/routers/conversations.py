@@ -118,7 +118,6 @@ def list_conversations(
     rows = db.execute(
         select(
             Conversation, reply.c.content, func.coalesce(failed, False), updated_at.label("updated_at"),
-            latest.c.content,
         )
         .outerjoin(latest, latest.c.conversation_id == Conversation.id)
         .outerjoin(reply, reply.c.conversation_id == Conversation.id)
@@ -132,9 +131,8 @@ def list_conversations(
             id=c.id, title=c.title, created_at=c.created_at, updated_at=updated,
             last_reply_preview=shorten(content, PREVIEW_LENGTH) if content is not None else None,
             last_message_failed=last_failed,
-            last_message_preview=shorten(last_content, PREVIEW_LENGTH) if last_content is not None else None,
         )
-        for c, content, last_failed, updated, last_content in rows
+        for c, content, last_failed, updated in rows
     ]
 
 
@@ -248,43 +246,6 @@ def retry_message(
     check_guest_retry(current_user, question, db)
     claim(question, db)
     return answer(question, conversation, db)
-
-
-@router.post(
-    "/{conversation_id}/retry",
-    response_model=MessageResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Retry the latest question (older form)",
-    responses={
-        **RETRY_RESPONSES,
-        409: {"description": "The latest message already has a reply, or there is none, "
-                             "or another request is already answering it (code reply_in_progress)"},
-    },
-)
-def retry_reply(
-    conversation: Conversation = Depends(get_user_conversation),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Answer the conversation's latest question if it has no reply yet.
-
-    The older form of retry, kept for clients that use it. The chat uses
-    POST /conversations/{id}/messages/{message_id}/retry, and when a send got
-    no answer it reloads the conversation to see whether it arrived.
-
-    - **Success:** the question becomes "sent" and the reply is saved and
-      returned; the question isn't saved again.
-    - **Ownership:** the conversation must be yours; another user's gets the
-      same 404 as one that doesn't exist.
-    - **Guests:** the same limits as sending (per minute, daily, per guest),
-      but a retry is never counted as a new question.
-    """
-    latest = latest_message(conversation, db)
-    if latest is None or latest.role != "user":
-        raise HTTPException(status.HTTP_409_CONFLICT, "There is no unanswered question to retry.")
-    check_guest_retry(current_user, latest, db)
-    claim(latest, db)
-    return answer(latest, conversation, db)
 
 
 class ReplyInProgress(Exception):

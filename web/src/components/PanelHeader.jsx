@@ -21,7 +21,7 @@ export default function PanelHeader({ titleId, subtitle, onClose, onHistory, his
           <span className="text-caption font-normal text-indigo-tint">{subtitle}</span>
         </div>
         {onHistory && (
-          <HeaderButton label="Conversation history" onClick={onHistory} buttonRef={historyRef}>
+          <HeaderButton label="Conversation history" text="History" onClick={onHistory} buttonRef={historyRef}>
             <HistoryIcon />
           </HeaderButton>
         )}

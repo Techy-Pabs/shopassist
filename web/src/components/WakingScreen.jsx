@@ -31,8 +31,13 @@ export default function WakingScreen({ elapsed, total }) {
       </div>
       <div className="flex flex-col gap-3 border-t border-dashed border-sand px-6 pb-8 pt-4">
         <p className="m-0 text-center text-body-small text-ink-muted">
-          In a hurry? Email <a href={`mailto:${store.supportEmail}`}>{store.supportEmail}</a> or WhatsApp{' '}
-          {store.whatsappUrl ? <a href={store.whatsappUrl}>{store.whatsappNumber}</a> : store.whatsappNumber}.
+          In a hurry? Email <a href={`mailto:${store.supportEmail}`} className="tap-target">{store.supportEmail}</a>
+          {store.whatsapp && (
+            <>
+              {' '}or WhatsApp <a href={store.whatsapp.url} className="tap-target">{store.whatsapp.number}</a>
+            </>
+          )}
+          .
         </p>
       </div>
     </div>

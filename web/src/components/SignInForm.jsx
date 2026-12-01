@@ -219,9 +219,13 @@ export default function SignInForm({ emailRef, initialMode = 'sign-in', onBack, 
         <StitchedRule />
       </div>
       <p className="m-0 text-center text-body-small text-ink-muted">
-        Email <a href={`mailto:${store.supportEmail}`}>{store.supportEmail}</a> or WhatsApp{' '}
-        {store.whatsappUrl ? <a href={store.whatsappUrl}>{store.whatsappNumber}</a> : store.whatsappNumber},{' '}
-        {store.supportHours}.
+        Email <a href={`mailto:${store.supportEmail}`} className="tap-target">{store.supportEmail}</a>
+        {store.whatsapp && (
+          <>
+            {' '}or WhatsApp <a href={store.whatsapp.url} className="tap-target">{store.whatsapp.number}</a>
+          </>
+        )}
+        , {store.supportHours}.
       </p>
     </form>
   )

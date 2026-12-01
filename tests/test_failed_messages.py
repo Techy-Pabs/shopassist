@@ -196,13 +196,6 @@ def test_a_guest_retries_without_using_a_question(client, db, fake_ai, monkeypat
     assert len(messages(db, cid)) == 2
 
 
-def test_the_older_retry_also_marks_the_question(client, db, failed):
-    headers, cid, _ = failed
-
-    assert client.post(f"/conversations/{cid}/retry", headers=headers).status_code == 201
-    assert [status for _, _, status in messages(db)] == [STATUS_SENT, STATUS_SENT]
-
-
 # The history preview ------------------------------------------------------------
 
 
@@ -376,14 +369,12 @@ def new_guest(client):
     return {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
 
 
-@pytest.fixture(params=["by id", "older form"])
-def retry_any(request, client):
-    """retry_any(headers, cid, message_id): the new endpoint, or the older /retry."""
+@pytest.fixture
+def retry_any(client):
+    """retry_any(headers, cid, message_id): retry that question by its id."""
 
     def _retry(headers, cid, message_id):
-        if request.param == "by id":
-            return retry(client, headers, cid, message_id)
-        return client.post(f"/conversations/{cid}/retry", headers=headers)
+        return retry(client, headers, cid, message_id)
 
     return _retry
 
@@ -518,10 +509,10 @@ def test_accounts_retry_without_guest_limits(client, failed, retry_any, fake_ai,
     assert [retry_any(headers, cid, message_id).status_code for _ in range(4)] == [502] * 4
 
 
-# The deprecated preview ---------------------------------------------------------
+# The old preview field is gone ----------------------------------------------------
 
 
-def test_the_old_preview_field_is_kept_as_before_for_the_deployed_chat(client, auth_headers, fake_ai):
+def test_the_list_has_no_old_preview_field(client, auth_headers, fake_ai):
     headers = auth_headers()
     cid = start(client, headers)
     fake_ai.reply = "Pickup in Lekki is free."
@@ -531,15 +522,14 @@ def test_the_old_preview_field_is_kept_as_before_for_the_deployed_chat(client, a
 
     item = listing(client, headers)[cid]
 
-    # The latest message, whoever wrote it (here the failed question), as it always was
-    assert item["last_message_preview"] == "And in Abuja?"
+    assert "last_message_preview" not in item
     assert (item["last_reply_preview"], item["last_message_failed"]) == ("Pickup in Lekki is free.", True)
 
 
-def test_the_old_preview_field_is_marked_deprecated_in_the_api_docs(client):
+def test_the_api_docs_have_no_old_preview_field(client):
     fields = client.get("/openapi.json").json()["components"]["schemas"]["ConversationListItem"]["properties"]
 
-    assert fields["last_message_preview"]["deprecated"] is True
+    assert "last_message_preview" not in fields
     assert "deprecated" not in fields["last_reply_preview"]
 
 
@@ -571,26 +561,21 @@ def test_a_failed_question_counts_for_the_admin_as_it_did_before_the_status(clie
     ]
 
 
-# The older retry: ownership, and both in the API docs ---------------------------
+# The retry in the API docs, and the older form gone -------------------------------
 
 
-def test_the_older_retry_checks_ownership(client, failed, auth_headers, db):
-    _, cid, _ = failed
-    someone_else = auth_headers("mallory@example.com")
-    guest = new_guest(client)
+def test_the_older_retry_is_gone(client, failed, db):
+    headers, cid, _ = failed
 
-    for headers in (someone_else, guest):
-        response = client.post(f"/conversations/{cid}/retry", headers=headers)
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Conversation not found"}
-    assert messages(db) == [("user", "Is pickup free in Lekki?", STATUS_FAILED)]
+    response = client.post(f"/conversations/{cid}/retry", headers=headers)
+
+    assert response.status_code == 404
+    assert "/conversations/{conversation_id}/retry" not in client.get("/openapi.json").json()["paths"]
+    assert messages(db) == [("user", "Is pickup free in Lekki?", STATUS_FAILED)]  # nothing was answered
 
 
-@pytest.mark.parametrize("path", [
-    "/conversations/{conversation_id}/messages/{message_id}/retry",
-    "/conversations/{conversation_id}/retry",
-])
-def test_both_retries_are_described_in_the_api_docs(client, path):
+def test_the_retry_is_described_in_the_api_docs(client):
+    path = "/conversations/{conversation_id}/messages/{message_id}/retry"
     operation = client.get("/openapi.json").json()["paths"][path]["post"]
 
     assert operation["summary"].startswith("Retry")
@@ -635,15 +620,11 @@ def retry_twice_at_once(cid, message_id, headers, path, monkeypatch, fake_ai):
     return sorted(statuses)
 
 
-@pytest.mark.parametrize("path", [
-    "/conversations/{cid}/messages/{mid}/retry",
-    "/conversations/{cid}/retry",
-])
-def test_two_retries_at_once_answer_the_question_once(client, db, failed, fake_ai, monkeypatch, path):
+def test_two_retries_at_once_answer_the_question_once(client, db, failed, fake_ai, monkeypatch):
     headers, cid, message_id = failed
     calls_before = len(fake_ai.calls)
 
-    statuses = retry_twice_at_once(cid, message_id, headers, path, monkeypatch, fake_ai)
+    statuses = retry_twice_at_once(cid, message_id, headers, "/conversations/{cid}/messages/{mid}/retry", monkeypatch, fake_ai)
 
     # One retry answers; the other is told the question is already being answered
     assert statuses == [201, 409]

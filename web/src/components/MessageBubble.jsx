@@ -42,7 +42,7 @@ export default function MessageBubble({ role, content, spaced, failed = false, a
             <button
               type="button"
               onClick={onRetry}
-              className="flex min-h-control cursor-pointer items-center border-0 bg-transparent px-1 font-sans text-body-small font-semibold text-clay underline hover:text-ink"
+              className="flex min-h-control min-w-control cursor-pointer items-center justify-center border-0 bg-transparent px-1 font-sans text-body-small font-semibold text-clay underline hover:text-ink"
             >
               Retry
             </button>

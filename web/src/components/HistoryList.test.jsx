@@ -185,7 +185,7 @@ describe('moving between conversations', () => {
     expect(callsTo(fetch, 'POST', '/conversations')).toHaveLength(0) // not created yet
     expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveFocus()
 
-    await user.click(screen.getByRole('button', { name: 'Where\'s my order?' }))
+    await user.click(screen.getByRole('button', { name: 'Delivery to my state' }))
 
     expect(await screen.findByText('Happy to help.')).toBeInTheDocument()
     expect(callsTo(fetch, 'POST', '/conversations')).toHaveLength(1)

@@ -66,6 +66,22 @@
 }
 
 @layer components {
+  /* An inline link inside a sentence (an email address, say): a touch area
+     at least the control size around it, centred, so it's easy to
+     tap on a phone, without changing the line it sits on. */
+  .tap-target {
+    position: relative;
+  }
+  .tap-target::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, theme('minWidth.control'));
+    height: max(100%, theme('minHeight.control'));
+    transform: translate(-50%, -50%);
+  }
+
   /* The chat panel's box. It is never scrolled itself: only the area below
      its header scrolls. "clip" (unlike "hidden") also stops the browser from
      scrolling it when focusing a field or showing a new message; "hidden"

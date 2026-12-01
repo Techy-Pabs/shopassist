@@ -158,7 +158,7 @@ Visitors don't need an account to try the assistant. They open the chat and ask,
 ### What a visitor sees
 
 - **A note beside the chat button.** On a computer, about 2 seconds after the page loads, "Ask our AI assistant" slides in beside the chat button, with a ring that pulses three times and stops. A "1" badge shows with it only when a greeting really is waiting in the chat: when the API says guest chat is on (`GET /auth/guest`), or the visitor is already signed in, and not when the chat would reopen an earlier conversation. With guest chat off, or the API asleep or unreachable, the note shows without the badge. On a phone the homepage's first screen is filled by the hero, so the note waits until its buttons have scrolled away; it never covers the heading or the buttons. The note shows once per visit, and not again once it's dismissed or the chat has been opened. Visitors who ask their device for less motion get no animation at all. Screen readers hear the note once, politely, and focus never moves to it.
-- **The chat starts straight away.** Opening the chat starts a guest chat, with no sign in screen: a greeting, the demo note and suggested questions. The footer shows "Guest chat · 10 questions left" and **Sign in to save your chats**. Guests have no history list.
+- **The chat starts straight away.** Opening the chat starts a guest chat, with no sign in screen. Guests and accounts see the same welcome, in the same order: the heading "Hello, how can we help?", one line on what the assistant can help with (delivery, returns, sizing, fabrics and payment), the demo note once, and suggested questions, each one answerable from the knowledge base (there's no order question: the assistant can't look up orders). The footer shows "Guest chat · 10 questions left" and **Sign in to save your chats**. Guests have no history list.
 - **The limits.** After a guest's last question, or when all guests together reach the day's limit, the chat says so, the message box is disabled, and it offers to create a free account or sign in.
 - **Signing in.** Signing in or creating an account keeps the guest's chats: all of them move into the account, and the conversation that was open reopens, so the customer carries on where they were. A question the guest couldn't send waits in the message box. If they can't be moved (for example the guest chat had already ended), signing in still works and starts a fresh chat, with no error. See [Keeping the chat when a guest signs in](#keeping-the-chat-when-a-guest-signs-in).
 - **An expired guest.** A guest's sign in lasts 24 hours. After that the chat quietly starts a new guest chat and says the earlier one has ended.
@@ -530,7 +530,7 @@ The tests:
 - cover the sign in and sign up limits: each limit reached at the right count, the `Retry-After` wait, successful sign ins counting per IP, the identical `429` (status, body and headers) for a wrong password and an unknown email, unknown emails counted, the email's case and spaces ignored, a success clearing the count, the right password working after the wait with the account unchanged, ten failures at the same moment letting exactly five through, two visitors behind Render's proxy counted separately, forged `CF-Connecting-IP` and `X-Forwarded-For` ignored, `422`s not counted, and the email never logged
 - cover the in-memory limit itself: expired keys removed when touched and by the sweep, recent keys kept, the 100,000 key cap holding under a flood and applying only once expired keys are gone, and 20,000 random hits giving the same answers as a version that never cleans up
 
-There are 553 tests.
+There are 536 tests.
 
 Test tools (`requirements-dev.txt`) are only installed in the test image, not in the image the API runs from.
 
@@ -580,6 +580,8 @@ When requests are blocked, signing in shows "We couldn't reach the assistant" (o
 
 `.env.local` is ignored by git. `VITE_API_URL` is built into the JavaScript the browser downloads, so it is public: never put a secret in a `VITE_` variable.
 
+`VITE_WHATSAPP_NUMBER` is optional: the store's WhatsApp number as customers should see it (for example `+234 801 234 5678`). When it's set, the chat's sign in, waking and error screens and the site footer show it as a `wa.me` link; when it isn't, they show email only. No number is ever made up.
+
 Other commands, run in `web/`:
 
 ```bash
@@ -600,11 +602,15 @@ npm test              # once
 npm run test:watch    # again on every change
 ```
 
-The 569 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
+The 591 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
 
 - signing in, creating an account, wrong passwords, the server's validation messages, too many attempts ("Try again in about 10 minutes", from `Retry-After`), and a `401` on any call returning to sign in
 - sending: the bubble, the typing indicator and the reply; the unavailable card and **Try again**; `422` messages; a reply containing `<b>` or `<script>` shown as literal text
+- the welcome: one greeting, exactly the same elements in the same order for guests and accounts (and for a guest who signs in), the demo note once, and no chip about orders
 - suggestion chips, waking the API, following new messages, and the conversation history (groups, dates, loading, empty and error states, new conversation)
+- ways to reach a person: email always, and the WhatsApp number on the sign in, waking and error screens and in the footer only when `VITE_WHATSAPP_NUMBER` is set
+- the header's subtitle staying "AI assistant" in every state (signed out, waking, typing, unavailable), and the **History** button's visible label inside its accessible name
+- touch targets: every button and link in the panel at least the 44px control size (sign in, welcome, a failed question's **Retry**, the error card, the waking screen), inline links included
 - the panel: **Escape**, focus moving in and back to the launcher, focus kept inside the full screen panel on phones, and the header staying in place while only the area below it scrolls
 - the homepage: no dead links, store facts matching the knowledge base, photos (two widths, alt text, lazy loading, credits), the mobile menu, and every **Ask Loom & Lane** button opening the chat
 - accessibility: [axe](https://github.com/dequelabs/axe-core) checks of the homepage (and its open mobile menu) and every panel view at phone and desktop sizes, and animations only when the visitor hasn't asked for reduced motion
@@ -628,7 +634,7 @@ For the admin dashboard, they cover:
 
 ### Accessibility approach
 
-Accessibility is checked in three ways. The test suite runs axe on the homepage and every panel view, at phone and desktop sizes, so a regression fails the tests. The simulated browser can't measure colour contrast, so axe is also run in real Chrome, contrast included, on every screen at 1280x800 and 390x844 (no violations). And a keyboard only pass goes through the whole journey in real Chrome (open, sign in, a suggestion, send, history, back, sign out and **Escape**), checking at every stop that focus lands in the right place, shows the indigo focus ring and is on screen. Every control in the widget is a touch target of at least 44px (48px for the main controls on phones), except links inside a sentence. Animations run only when the visitor hasn't asked for reduced motion, and a test fails if one isn't guarded.
+Accessibility is checked in three ways. The test suite runs axe on the homepage and every panel view, at phone and desktop sizes, so a regression fails the tests. The simulated browser can't measure colour contrast, so axe is also run in real Chrome, contrast included, on every screen at 1280x800 and 390x844 (no violations). And a keyboard only pass goes through the whole journey in real Chrome (open, sign in, a suggestion, send, history, back, sign out and **Escape**), checking at every stop that focus lands in the right place, shows the indigo focus ring and is on screen. Every control in the widget is a touch target of at least 44px (48px for the main controls on phones). Links inside a sentence, such as the support email, get an invisible 44px touch area around them (`tap-target`), so the text doesn't move. The history button shows the word **History** beside its clock icon, and its accessible name, "Conversation history", contains that word. Animations run only when the visitor hasn't asked for reduced motion, and a test fails if one isn't guarded.
 
 The admin dashboard is checked the same way: axe in the tests and in real Chrome (contrast included) on every page and dialog at 1440x900 and 390x844, with no violations, and a keyboard only journey at both sizes: sign in, open a conversation from the attention list, mark it resolved, follow "Answered from" to the preview and close it, open and cancel an upload and a delete, search and page through customers, and sign out. Every stop has a visible focus ring, on screen. On phones every control is at least 44px.
 
@@ -645,7 +651,7 @@ The note beside the chat button and guest chat were checked the same way in real
 
 - **The admin dashboard's own design.** The dashboard belongs to ShopAssist, not to Loom & Lane, so it has its own tokens in `web/design/admin-tokens.json`: IBM Plex Sans and IBM Plex Mono, a cool off white background, a deep green accent, amber for "needs attention" and red only for deleting and "unanswered". Their Tailwind names start with `sa-` (`bg-sa-surface`, `text-sa-accent`), so they can never collide with the store's, and the same tokens-only test covers them. The approved dashboard mockups are in `web/design/mockups/admin/`.
 
-Where the built screens differ from the mockups on purpose: accounts have no names, so the welcome reads "Hello, how can we help?"; a conversation's title is the customer's first words; the WhatsApp number is shown as text until a real number is configured in `web/src/config/store.js`; and there is a **Sign out** link under the message box.
+Where the built screens differ from the mockups on purpose: accounts have no names, so the welcome reads "Hello, how can we help?"; a conversation's title is the customer's first words; the WhatsApp number shows only when `VITE_WHATSAPP_NUMBER` is set (the mockups' number is a placeholder); the header's subtitle is always "AI assistant" rather than following the chat ("Typing", "Connecting"), so it never promises a fast reply while the API is waking or down; the welcome has no greeting bubble, only the heading and one line under it; and there is a **Sign out** link under the message box.
 
 ### Dependencies and npm audit
 
@@ -857,7 +863,7 @@ The chat website in `web/` is a static site, hosted on Vercel's free tier.
 
 1. In Vercel, choose **Add New**, then **Project**, and import the GitHub repository.
 2. Set **Root Directory** to `web`. Vercel then finds the Vite project and uses `npm run build`, with the output in `dist`.
-3. Add the environment variable `VITE_API_URL` = `https://shopassist-022b.onrender.com` (the API's address, `https`, no trailing slash), then deploy.
+3. Add the environment variable `VITE_API_URL` = `https://shopassist-022b.onrender.com` (the API's address, `https`, no trailing slash), and `VITE_WHATSAPP_NUMBER` only if the store has a real WhatsApp number, then deploy.
 4. On Render, set `ALLOWED_ORIGINS` to the website's address and let the API restart.
 
 `VITE_API_URL` is built into the JavaScript, so it is public (never put a secret in it), and changing it needs a new deploy. If it is missing, not `https`, or not allowed by the security headers, the build stops with a message saying what to fix, instead of producing a site that calls the wrong address.
@@ -886,11 +892,10 @@ curl -s -o /dev/null -D - -X OPTIONS https://shopassist-022b.onrender.com/auth/l
 | POST | `/auth/claim-guest` | Yes (an account) | After signing in: move a guest's conversations into this account and delete the guest. Body: `{"guest_token": "..."}`, the guest's own token, which is the only proof accepted. Returns `{"moved": 2}`; `{"moved": 0}` when that guest was already claimed. See [Keeping the chat when a guest signs in](#keeping-the-chat-when-a-guest-signs-in). | `200`, `401` (no account token, or `guest_token_invalid`: wrong signature, expired, or not a guest's), `403` the caller is a guest, `422`, `429` `claim_guest_limit_reached` |
 | GET | `/auth/me` | Yes | The logged-in user, including their role and `is_guest`; for a guest, `questions_left` and `question_limit` | `200`, `401` |
 | POST | `/conversations` | Yes | Start a conversation. Optional body: `title` | `201`, `401` |
-| GET | `/conversations` | Yes | Your conversations, most recent activity first, with `updated_at`, `last_reply_preview` (the latest reply, never the customer's own question) and `last_message_failed` (the last question's reply failed: the chat shows "Waiting for a reply"). `last_message_preview` (the latest message, whoever wrote it) is still sent for older versions of the chat, and is deprecated. `limit` (default 50, at most 100). A conversation is named after its first message. | `200`, `401`, `422` |
+| GET | `/conversations` | Yes | Your conversations, most recent activity first, with `updated_at`, `last_reply_preview` (the latest reply, never the customer's own question) and `last_message_failed` (the last question's reply failed: the chat shows "Waiting for a reply"). `limit` (default 50, at most 100). A conversation is named after its first message. | `200`, `401`, `422` |
 | GET | `/conversations/{conversation_id}/messages` | Yes | Messages in a conversation, oldest first, each with a `status`: `sent`, or `failed` for a question whose reply failed | `200`, `401`, `404` |
 | POST | `/conversations/{conversation_id}/messages` | Yes | Send a message and get the AI's reply. Body: `content` (1 to 2000 characters). If the AI can't answer, the question is kept with the status `failed`, no reply is saved, and the `502` says which message: `{"detail": "...", "message_id": 7}` | `201` reply, `401`, `404`, `422`, `502` AI unavailable |
-| POST | `/conversations/{conversation_id}/messages/{message_id}/retry` | Yes | Answer a question whose reply failed, reusing the same message (it isn't saved again). On success it becomes `sent` and the reply is saved; on failure it stays `failed`. Only the conversation's latest question can be retried. Another user's message gets the same `404` as one that doesn't exist. | `201` reply, `401`, `404`, `409` not waiting for a reply or not the latest, `502` |
-| POST | `/conversations/{conversation_id}/retry` | Yes | The older form of retry, kept for other clients: answer the latest question if it has no reply, without saving it twice. Another request already answering it gets `409` with the code `reply_in_progress`. (When a send gets no answer, the chat reloads the conversation instead, and sends the question again only if it isn't there.) | `201` reply, `401`, `404`, `409` nothing to retry, `502` |
+| POST | `/conversations/{conversation_id}/messages/{message_id}/retry` | Yes | Answer a question whose reply failed, reusing the same message (it isn't saved again). On success it becomes `sent` and the reply is saved; on failure it stays `failed`. Only the conversation's latest question can be retried. Another request already answering it gets `409` with the code `reply_in_progress`. Another user's message gets the same `404` as one that doesn't exist. (When a send gets no answer, the chat reloads the conversation, and sends the question again only if it isn't there.) | `201` reply, `401`, `404`, `409` not waiting for a reply, not the latest, or `reply_in_progress`, `502` |
 | POST | `/admin/conversations/{conversation_id}/resolve` | Admin | Mark a conversation resolved (records when and by whom; resolving again keeps the first) | `200`, `401`, `403`, `404`, `422` |
 | POST | `/admin/conversations/{conversation_id}/reopen` | Admin | Mark it as needing attention again. A new customer message in a resolved conversation also reopens it. | `200`, `401`, `403`, `404`, `422` |
 | GET, POST, DELETE | `/admin/...` | Admin | The admin endpoints, see [Admins](#admins) | `200`, `201`, `204`, `401`, `403`, `404`, `409`, `413`, `415`, `422`, `502` |

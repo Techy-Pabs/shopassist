@@ -232,11 +232,12 @@ def test_with_guest_chat_off_existing_guests_cant_send_or_retry(client, guest, s
     headers = guest()
     cid = start(client, headers)
     fake_ai.fail = True
-    ask(client, headers, cid)  # a 502 leaves a question to retry
+    message_id = ask(client, headers, cid).json()["message_id"]  # a 502 leaves a question to retry
     setting("guest_chat_enabled", False)
 
     assert ask(client, headers, cid).json()["code"] == "guest_chat_disabled"
-    assert client.post(f"/conversations/{cid}/retry", headers=headers).json()["code"] == "guest_chat_disabled"
+    retry = client.post(f"/conversations/{cid}/messages/{message_id}/retry", headers=headers)
+    assert retry.json()["code"] == "guest_chat_disabled"
 
 
 def test_with_guest_chat_off_accounts_still_chat(client, auth_headers, setting):
@@ -300,18 +301,20 @@ def test_retrying_a_failed_reply_isnt_another_question(client, guest, db, settin
     headers = guest()
     cid = start(client, headers)
     fake_ai.fail = True
-    assert ask(client, headers, cid).status_code == 502  # the question is saved, the reply failed
+    failed = ask(client, headers, cid)
+    assert failed.status_code == 502  # the question is saved, the reply failed
     assert me(client, headers)["questions_left"] == 0
 
     fake_ai.fail = False
-    retry = client.post(f"/conversations/{cid}/retry", headers=headers)
+    path = f"/conversations/{cid}/messages/{failed.json()['message_id']}/retry"
+    retry = client.post(path, headers=headers)
 
     # The limit is used up, but the question already asked is still answered
     assert retry.status_code == 201
     assert questions_saved(db) == 1
     assert me(client, headers)["questions_left"] == 0
-    # Retry still only answers the latest unanswered question
-    assert client.post(f"/conversations/{cid}/retry", headers=headers).status_code == 409
+    # Once answered, it can't be retried again
+    assert client.post(path, headers=headers).status_code == 409
 
 
 # The daily limit across all guests ---------------------------------------

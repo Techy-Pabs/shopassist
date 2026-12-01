@@ -121,7 +121,7 @@ describe('signing in', () => {
     expect(await screen.findByRole('heading', { name: 'Hello, how can we help?' })).toBeInTheDocument()
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe('token-123')
     expect(JSON.parse(callsTo(fetch, 'POST', '/auth/login')[0][1].body)).toEqual({ email: 'ada@example.com', password: 'password123' })
-    expect(within(screen.getByRole('dialog')).getByText('AI assistant, replies in seconds')).toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getByText('AI assistant')).toBeInTheDocument()
   })
 
   it('a wrong password shows the error and is not a session ending', async () => {
