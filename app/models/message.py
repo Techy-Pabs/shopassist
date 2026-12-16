@@ -14,6 +14,9 @@ if TYPE_CHECKING:
 # saved before outcomes existed, and customer messages, have none.
 OUTCOME_ANSWERED = "answered"
 OUTCOME_NO_INFO = "no_info"
+# The knowledge base search failed, so the reply had no store information to go
+# on: our fault, whatever it said, so neither "answered" nor "couldn't answer"
+OUTCOME_SEARCH_FAILED = "search_failed"
 
 # Whether a customer's question got its reply:
 # - "sending": a request is getting its reply right now (since sending_since)
@@ -30,7 +33,7 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         CheckConstraint("role IN ('user', 'assistant')", name="role_valid"),
-        CheckConstraint("outcome IS NULL OR outcome IN ('answered', 'no_info')", name="outcome_valid"),
+        CheckConstraint("outcome IS NULL OR outcome IN ('answered', 'no_info', 'search_failed')", name="outcome_valid"),
         # Only the assistant's replies have an outcome
         CheckConstraint("outcome IS NULL OR role = 'assistant'", name="outcome_only_for_replies"),
         CheckConstraint("status IN ('sent', 'sending', 'failed')", name="status_valid"),

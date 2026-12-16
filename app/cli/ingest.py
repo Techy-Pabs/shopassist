@@ -8,11 +8,33 @@ Usage:
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
 from app.db.session import SessionLocal
-from app.services.ai import AIServiceError
+from app.services.ai import AIServiceError, EmbeddingMode, embed_texts
 from app.services.ingestion import ingest_knowledge
+
+logger = logging.getLogger(__name__)
+
+# Seconds to wait before each retry of a failed embedding request. This runs
+# when the API starts: without a retry, one dropped connection would leave the
+# assistant with no usable knowledge base until the next start.
+RETRY_WAITS = (2, 5, 10)
+
+
+def embed_with_retries(texts: list[str], mode: EmbeddingMode) -> list[list[float]]:
+    """embed_texts, tried again after a temporary failure (no connection, a
+    timeout, HTTP 5xx). Any other failure, such as HTTP 404, is raised at once."""
+    for attempt, wait in enumerate(RETRY_WAITS, 1):
+        try:
+            return embed_texts(texts, mode)
+        except AIServiceError as exc:
+            if not exc.temporary:
+                raise
+            logger.warning("Embedding failed for now; retry %d of %d in %d seconds", attempt, len(RETRY_WAITS), wait)
+            time.sleep(wait)
+    return embed_texts(texts, mode)
 
 
 def main() -> int:
@@ -33,7 +55,7 @@ def main() -> int:
 
     with SessionLocal() as db:
         try:
-            summary = ingest_knowledge(args.knowledge_dir, db, reembed_all=args.reembed_all)
+            summary = ingest_knowledge(args.knowledge_dir, db, embed=embed_with_retries, reembed_all=args.reembed_all)
         except AIServiceError:
             print("Ingestion failed: the embedding request did not succeed. "
                   "Nothing was changed; run it again later.", file=sys.stderr)

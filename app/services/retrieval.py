@@ -4,7 +4,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -122,24 +122,50 @@ def always_included_chunks(db: Session, exclude: list[RetrievedChunk]) -> list[R
     return chunks
 
 
-def find_store_information(db: Session, search_text: str, embed=embed_texts) -> list[RetrievedChunk]:
-    """Everything that goes in the prompt's store information section.
+@dataclass
+class StoreInformation:
+    """What goes in the prompt's store information section."""
+    chunks: list[RetrievedChunk]
+    # The search itself failed, so chunks are at most the always included
+    # ones. Not the same as a search that worked and found nothing relevant.
+    search_failed: bool = False
 
-    The relevant chunks first, then the always included ones. If the search
-    fails, logs a warning and returns only the always included chunks, so
-    the customer still gets a reply (and the support contact details).
+
+def _only_other_models(db: Session) -> bool:
+    """Whether there are chunks, but none made by EMBEDDING_MODEL: ingestion
+    hasn't managed to re-embed them, so no search can find anything."""
+    current = exists().where(Chunk.embedding_model == settings.embedding_model)
+    any_chunk, any_current = db.execute(select(exists().where(Chunk.id.is_not(None)), current)).one()
+    return any_chunk and not any_current
+
+
+def find_store_information(db: Session, search_text: str, embed=embed_texts) -> StoreInformation:
+    """The relevant chunks first, then the always included ones.
+
+    If the search fails, logs an error and returns only the always included
+    chunks, so the customer still gets a reply (and the support contact
+    details), marked as failed so the reply is recorded that way.
     """
     chunks: list[RetrievedChunk] = []
+    failed = False
     try:
         chunks = retrieve(db, search_text, embed)
+        if not chunks and _only_other_models(db):
+            failed = True
+            logger.error(
+                "Knowledge base search failed: no chunks were made by model=%s. Ingestion needs to re-embed them.",
+                settings.embedding_model,
+            )
     except AIServiceError:
-        logger.warning("Knowledge base search skipped: embedding failed")
+        failed = True
+        logger.error("Knowledge base search failed: embedding failed, model=%s", settings.embedding_model)
     except SQLAlchemyError as exc:
         db.rollback()
-        logger.warning("Knowledge base search skipped: database error (%s)", type(exc).__name__)
+        failed = True
+        logger.error("Knowledge base search failed: database error (%s)", type(exc).__name__)
     try:
-        return chunks + always_included_chunks(db, exclude=chunks)
+        chunks = chunks + always_included_chunks(db, exclude=chunks)
     except SQLAlchemyError as exc:
         db.rollback()
         logger.warning("Always included documents skipped: database error (%s)", type(exc).__name__)
-        return chunks
+    return StoreInformation(chunks, failed)

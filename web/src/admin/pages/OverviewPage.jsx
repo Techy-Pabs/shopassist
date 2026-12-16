@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 
 import { store } from '../../config/store.js'
 import { useIsMobile } from '../../hooks/useIsMobile.js'
-import { count, dayAndMonth, daysAgo, ownerName, shortTime, weekday } from '../format.js'
+import { count, dayAndMonth, dayAndTime, daysAgo, ownerName, shortTime, weekday } from '../format.js'
 import { ChevronIcon, DocumentIcon, WarningIcon } from '../icons.jsx'
 import { useLoad } from '../useLoad.js'
 import { PageHeader } from './Pages.jsx'
@@ -75,6 +75,36 @@ function RangeSwitch({ range, onChange, phone }) {
         )
       })}
     </div>
+  )
+}
+
+// A warning when replies in the last 24 hours were written without the
+// knowledge base because searching it failed: urgent while the latest one
+// still did, quieter once a later reply's search worked. health is missing
+// while an older API is deployed.
+function SearchWarning({ health, timeZone }) {
+  if (!health?.failed_replies) return null
+  const { failed_replies: failed, last_failed_at: last, failing, embedding_model: model } = health
+  return (
+    <section
+      role={failing ? 'alert' : 'status'}
+      className="flex flex-col gap-sa-1 rounded-sa-lg border border-sa-attention-line bg-sa-attention-wash px-sa-5 py-sa-4.5"
+    >
+      <h2 className="m-0 flex items-center gap-sa-1.5 text-sa-lead font-semibold text-sa-attention">
+        <WarningIcon />
+        {failing ? "The assistant can't search its knowledge base" : 'Knowledge search is working again'}
+      </h2>
+      <p className="m-0 break-words">
+        {count(failed, 'reply', 'replies')} in the last 24 hours {failed === 1 ? 'was' : 'were'} written without it, most
+        recently {dayAndTime(last, { timeZone })}. Those customers were probably sent to support instead of getting an answer.
+      </p>
+      {failing && (
+        <p className="m-0 break-words">
+          Check that the embedding model, <span className="font-sa-mono">{model}</span>, is still available, and look for
+          errors in the API&apos;s logs.
+        </p>
+      )}
+    </section>
   )
 }
 
@@ -326,6 +356,7 @@ export default function OverviewPage() {
 
       {stats.status === 'ready' && (
         <>
+          <SearchWarning health={data.knowledge_search} timeZone={data.time_zone} />
           {phone ? <PhoneNumbers stats={data} /> : <KeyNumbers stats={data} range={data.range} />}
           {nothingYet ? (
             <NothingYet />

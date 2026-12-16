@@ -153,6 +153,13 @@ def fake_ai(monkeypatch):
     return fake
 
 
+@pytest.fixture
+def working_search(fake_ai, monkeypatch):
+    """Embeddings that work, for tests that count answered replies: with them
+    failing (the default above), every reply is recorded as search_failed."""
+    monkeypatch.setitem(ai._EMBEDDING_PROVIDERS, "openrouter", lambda texts, mode: [vector(d0=1.0) for _ in texts])
+
+
 @pytest.fixture(autouse=True)
 def fresh_rate_limits():
     """Rate limit counts live in memory: start each test with none."""

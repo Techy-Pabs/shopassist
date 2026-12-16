@@ -37,7 +37,15 @@ def looks_like_classifier_label(reply: str) -> bool:
 
 
 class AIServiceError(Exception):
-    """The AI couldn't produce a result (timeout, rate limit, provider error, empty result)."""
+    """The AI couldn't produce a result (timeout, rate limit, provider error, empty result).
+
+    temporary: trying the same request again soon may work (no connection, a
+    timeout, HTTP 5xx). Never for HTTP 4xx, such as a retired model's 404.
+    """
+
+    def __init__(self, message: str = "", temporary: bool = False):
+        super().__init__(message)
+        self.temporary = temporary
 
 
 @lru_cache
@@ -117,34 +125,37 @@ EmbeddingMode = Literal["document", "query"]
 # free quota, so batches are large; the knowledge base fits in one.
 EMBEDDING_BATCH_SIZE = 64
 
-# nemotron-3-embed-1b was trained with these prefixes (see its model card).
-# Through an OpenAI-compatible endpoint they must be added to the text.
-_NEMOTRON_PREFIXES: dict[EmbeddingMode, str] = {"query": "query: ", "document": "passage: "}
-
 
 def _openrouter_embed(texts: list[str], mode: EmbeddingMode) -> list[list[float]]:
-    prefix = _NEMOTRON_PREFIXES[mode] if "nemotron" in settings.embedding_model else ""
+    # No "query: " or "passage: " prefix: measured through OpenRouter,
+    # nemotron-3.5-embed-1b ranks the same without them. Adding or removing a
+    # prefix needs a full re-embed (python -m app.cli.ingest --reembed-all):
+    # the model's name stays the same, so ingestion can't notice by itself.
+    #
+    # Failures are errors, not warnings: without embeddings the assistant
+    # answers from the contact details alone.
     try:
-        response = _openrouter_client().embeddings.create(
-            model=settings.embedding_model,
-            input=[prefix + text for text in texts],
-        )
+        response = _openrouter_client().embeddings.create(model=settings.embedding_model, input=texts)
     except openai.APIStatusError as exc:
-        logger.warning("Embedding provider returned an error: HTTP %s", exc.status_code)
-        raise AIServiceError("provider error") from exc
+        logger.error("Embedding provider returned an error: HTTP %s for model=%s", exc.status_code, settings.embedding_model)
+        raise AIServiceError("provider error", temporary=exc.status_code >= 500) from exc
     except openai.OpenAIError as exc:
-        logger.warning("Embedding provider call failed: %s", type(exc).__name__)
-        raise AIServiceError("provider call failed") from exc
+        logger.error("Embedding provider call failed: %s for model=%s", type(exc).__name__, settings.embedding_model)
+        # Timeouts are APIConnectionErrors too
+        raise AIServiceError("provider call failed", temporary=isinstance(exc, openai.APIConnectionError)) from exc
 
     # Results carry their position; sort so they line up with the input texts
     vectors = [item.embedding for item in sorted(response.data or [], key=lambda d: d.index)]
     if len(vectors) != len(texts) or any(not v for v in vectors):
-        logger.warning("Embedding provider returned %d vectors for %d texts", len(vectors), len(texts))
+        logger.error(
+            "Embedding provider returned %d vectors for %d texts, model=%s",
+            len(vectors), len(texts), settings.embedding_model,
+        )
         raise AIServiceError("missing embeddings")
     if any(len(v) != settings.embedding_dimensions for v in vectors):
         logger.error(
-            "Embedding size %d does not match EMBEDDING_DIMENSIONS=%d",
-            len(vectors[0]), settings.embedding_dimensions,
+            "Embedding size %d from model=%s does not match EMBEDDING_DIMENSIONS=%d",
+            len(vectors[0]), settings.embedding_model, settings.embedding_dimensions,
         )
         raise AIServiceError("wrong embedding size")
     return vectors
