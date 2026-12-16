@@ -536,7 +536,7 @@ def test_the_api_docs_have_no_old_preview_field(client):
 # The admin's numbers ------------------------------------------------------------
 
 
-def test_a_failed_question_counts_for_the_admin_as_it_did_before_the_status(client, auth_headers, db, fake_ai):
+def test_a_failed_question_counts_for_the_admin_as_it_did_before_the_status(client, auth_headers, db, fake_ai, working_search):
     from sqlalchemy import update
 
     from app.models.user import ROLE_ADMIN

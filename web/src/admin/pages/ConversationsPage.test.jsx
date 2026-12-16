@@ -345,6 +345,15 @@ describe('the thread', () => {
     expect(labels).toEqual(["AssistantCouldn't answer", 'Assistant'])
   })
 
+  it('"Knowledge search failed" on a reply written without the knowledge base', async () => {
+    const body = structuredClone(DETAIL.body)
+    body.messages.find((m) => m.outcome === 'no_info').outcome = 'search_failed'
+    open('/admin/conversations/7', { 'GET /admin/conversations/7': { status: 200, body } })
+    const thread = await screen.findByRole('region', { name: /Conversation with/ })
+    const labels = within(thread).getAllByText('Assistant').map((label) => label.textContent)
+    expect(labels).toEqual(['AssistantKnowledge search failed', 'Assistant'])
+  })
+
   it('"Answered from" links each document still in the knowledge, once, and names deleted ones', async () => {
     open('/admin/conversations/7')
     const answered = await screen.findByText(/^Answered from/)

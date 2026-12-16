@@ -31,6 +31,37 @@ const card = (region, name) => within(region).getByRole('link', { name: new RegE
 const statsCalls = (fetch) =>
   callsTo(fetch, 'GET', '/admin/stats').map(([url]) => new URL(url).searchParams.get('range')).filter(Boolean)
 
+describe('the knowledge search warning', () => {
+  const FAILED = { failed_replies: 3, last_failed_at: '2026-10-28T13:22:05Z', failing: true, embedding_model: 'some/model:free' }
+  const withHealth = (knowledge_search) => ({ 'GET /admin/stats': { status: 200, body: statsBody({ knowledge_search }) } })
+
+  it('while the search is failing: an alert with the count, the time and the model to check', async () => {
+    open(withHealth(FAILED))
+    const warning = await screen.findByRole('alert')
+
+    expect(within(warning).getByRole('heading', { name: "The assistant can't search its knowledge base" })).toBeInTheDocument()
+    expect(warning).toHaveTextContent(/3 replies in the last 24 hours were written without it, most recently .*28 Oct.*, 14:22\./)
+    expect(warning).toHaveTextContent('Check that the embedding model, some/model:free, is still available')
+  })
+
+  it('once a later search works: says so, quietly', async () => {
+    open(withHealth({ ...FAILED, failed_replies: 1, failing: false }))
+
+    const heading = await screen.findByRole('heading', { name: 'Knowledge search is working again' })
+    expect(heading.parentElement).toHaveTextContent('1 reply in the last 24 hours was written without it')
+    expect(heading.parentElement).not.toHaveTextContent('Check that the embedding model')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([['nothing has failed', { ...FAILED, failed_replies: 0, failing: false }], ['an older API says nothing about it', undefined]])(
+    'no warning when %s', async (_, health) => {
+      open(withHealth(health))
+      await numbers()
+
+      expect(screen.queryByText(/knowledge base|Knowledge search/)).not.toBeInTheDocument()
+    })
+})
+
 describe('the key numbers', () => {
   it('shows each number with its note, linking to its page', async () => {
     open({ 'GET /admin/stats': { status: 200, body: statsBody({ knowledge: { documents: 9, last_updated: new Date().toISOString() } }) } })

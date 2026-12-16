@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     # Sent as OpenRouter's fallback list, so one model's outage doesn't stop chat.
     ai_fallback_models: str = ""
 
-    embedding_model: str = "nvidia/nemotron-3-embed-1b:free"
+    embedding_model: str = "nvidia/nemotron-3.5-embed-1b:free"
     # Must match the size of the chunks.embedding column, which is fixed
     # by the migration. Changing it also needs a new migration.
     embedding_dimensions: int = 2048
@@ -42,8 +42,9 @@ class Settings(BaseSettings):
     rag_top_k: int = 4
     # ...and only those at least this similar (cosine similarity, -1 to 1).
     # Tuned with the retrieval quality check (python -m app.cli.quality retrieval):
-    # relevant documents scored 0.415 or more, uncovered questions 0.194 or less.
-    rag_min_similarity: float = 0.30
+    # relevant documents scored 0.269 or more, uncovered questions 0.225 or less.
+    # Scores depend on EMBEDDING_MODEL: check this again when it changes.
+    rag_min_similarity: float = 0.25
     # Documents always added to the store information, by file name without
     # ".md", comma separated. "contact" means customers always get support details.
     rag_always_include: str = "contact"
