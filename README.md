@@ -128,6 +128,7 @@ Everything else counts as answered.
 - **A refusal in other words is missed.** If the assistant says "Sorry, I'm not sure about that" instead of the agreed phrase, the reply counts as answered and the gap isn't flagged.
 - **A partial answer is flagged.** "I don't have information about gift cards, but you can pay by card or bank transfer" counts as couldn't answer, which is usually right, because the actual question wasn't answered.
 - **"Answered" doesn't mean "correct".** The label only says whether the assistant thought it had the information. A reply can still be incomplete or wrong, so read the conversations now and then, and run the [quality check](#quality-check) after changing documents.
+- **A failed knowledge search has its own label.** If the knowledge base couldn't be searched (the embedding model is down or retired, say), the reply is saved as `search_failed`, whatever it says: it counts neither as answered nor as couldn't answer. The Overview shows a warning with how many replies that affected in the last 24 hours and which embedding model to check, and the API logs an error naming the model and the status code.
 - **Older replies have no label.** Replies saved before this feature existed show no label, and the Overview counts them as answered.
 - **Failed replies aren't labelled.** When the AI is unavailable, no reply is saved, so the conversation shows as **Unanswered** instead.
 
@@ -269,7 +270,7 @@ To try the API directly, register with **POST /auth/register**, log in with **PO
 | Web framework | FastAPI, Pydantic |
 | Database | PostgreSQL 16, SQLAlchemy 2.0, Alembic, pgvector (`halfvec` with an HNSW index) |
 | Authentication | PyJWT (HS256), pwdlib with Argon2 |
-| AI | OpenRouter through the `openai` Python library (OpenAI-compatible API): `nvidia/nemotron-3-ultra-550b-a55b:free` for replies (with `nvidia/nemotron-3.5-super-vl:free` as a fallback), `nvidia/nemotron-3-embed-1b:free` for embeddings |
+| AI | OpenRouter through the `openai` Python library (OpenAI-compatible API): `nvidia/nemotron-3-ultra-550b-a55b:free` for replies (with `nvidia/nemotron-3.5-super-vl:free` as a fallback), `nvidia/nemotron-3.5-embed-1b:free` for embeddings |
 | Configuration | pydantic-settings, read from environment variables or a `.env` file |
 | Testing | Pytest, FastAPI TestClient |
 | Containers | Docker, Docker Compose |
@@ -360,7 +361,7 @@ Over either limit, login returns `429` with the code `login_rate_limited`, one f
 
 These reduce the risk; they don't remove it. Removing fake tags stops a document from breaking out of its section, but nothing can stop plain language instructions inside a document from being read by the AI. Only upload documents you trust, and check new ones with the quality check.
 
-**Answer outcomes are a good guess, not a certainty.** Each assistant reply is saved with an outcome, `answered` or `no_info` ("couldn't answer"), detected from a fixed opening phrase rather than a hidden tag a customer could trick the model into writing. Each reply also records which knowledge documents were in its prompt (one row in `message_sources` per document, with the best similarity; documents included in every prompt, such as the contact details, have none). See [How "Couldn't answer" works](#how-couldnt-answer-works-and-its-limits) and [How "Answered from" works](#how-answered-from-works). Customers never see either; they are for admins.
+**Answer outcomes are a good guess, not a certainty.** Each assistant reply is saved with an outcome: `search_failed` when the knowledge base couldn't be searched, otherwise `answered` or `no_info` ("couldn't answer"), detected from a fixed opening phrase rather than a hidden tag a customer could trick the model into writing. Each reply also records which knowledge documents were in its prompt (one row in `message_sources` per document, with the best similarity; documents included in every prompt, such as the contact details, have none). See [How "Couldn't answer" works](#how-couldnt-answer-works-and-its-limits) and [How "Answered from" works](#how-answered-from-works). Customers never see either; they are for admins.
 
 **Customer text is untrusted in the dashboard.** Customers' messages, their email addresses and uploaded documents are shown in the dashboard as plain text, never as HTML, and `dangerouslySetInnerHTML` is never used, so a customer can't type a script into the chat that then runs in an admin's browser (stored XSS). Tests send `<script>` and `<img onerror>` through every page and check they appear as text. The dashboard holds no secrets; it uses the same public `VITE_API_URL` as the chat.
 
@@ -417,10 +418,10 @@ docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_
 | `OPENROUTER_API_KEY` | For AI replies | | Your OpenRouter key. Without it the app still runs, but sending a message returns `502`. |
 | `AI_TIMEOUT_SECONDS` | No | `45` | How long to wait for an AI reply before giving up. 45 seconds because Ultra thinks before it answers and can take over 20 seconds, and if the app gives up first, OpenRouter never gets the chance to try the fallback model. |
 | `AI_MAX_TOKENS` | No | `1000` | Upper limit on the length of each AI reply. Some free models reason before answering, which uses part of this; too low and replies are cut off. |
-| `EMBEDDING_MODEL` | No | `nvidia/nemotron-3-embed-1b:free` | Model that turns text into embeddings for the knowledge base |
+| `EMBEDDING_MODEL` | No | `nvidia/nemotron-3.5-embed-1b:free` | Model that turns text into embeddings for the knowledge base |
 | `EMBEDDING_DIMENSIONS` | No | `2048` | Size of each embedding. Must match the database column, so change it only together with a new migration. |
 | `RAG_TOP_K` | No | `4` | Most knowledge base chunks added to each reply |
-| `RAG_MIN_SIMILARITY` | No | `0.30` | Minimum cosine similarity for a chunk to be used (tuned with the quality check) |
+| `RAG_MIN_SIMILARITY` | No | `0.25` | Minimum cosine similarity for a chunk to be used (tuned with the quality check for this `EMBEDDING_MODEL`: check it again when the model changes) |
 | `RAG_ALWAYS_INCLUDE` | No | `contact` | Knowledge files (names without `.md`, comma separated) added to every reply, so contact details are always available. Only files in `knowledge/` count, never uploads. |
 | `UPLOAD_MAX_FILE_BYTES` | No | `5242880` (5 MB) | Largest file an admin can upload |
 | `UPLOAD_MAX_PDF_PAGES` | No | `200` | Most pages in an uploaded PDF |
@@ -522,6 +523,7 @@ The tests:
 - replace the AI and the embedding model with fakes, so no test makes a real network call
 - cover registration, login, token checks, `/auth/me`, conversation ownership, sending messages, the 20-message history limit, AI failures and input validation
 - cover the knowledge base: chunking, ingestion (skipping unchanged files, re-embedding changed ones, removing deleted ones, retrying after a failed embedding), retrieval order and threshold, the always included contact document, the prompt's store information section, follow up search text, and chat still replying when embedding fails
+- cover a knowledge base that can't be searched: the error logged with the model and status code, the reply recorded as `search_failed` and left out of the answered and "couldn't answer" counts, the dashboard's warning and its recovery, and a changed embedding model failing loudly until the unchanged documents are re-embedded in one request, and startup retrying temporary failures but never a 4xx
 - cover uploads: each file type, the content checks (a renamed file is rejected), every limit, scanned and password protected PDFs, duplicates, file names, embedding failures saving nothing, detail and delete, startup ingestion never touching uploads, fake prompt tags being removed, and uploaded chunks reaching chat
 - cover the admin role: `401` and `403` on every admin endpoint, admins getting `200`, registration ignoring a role, promoting and demoting taking effect without a new token, pagination limits, no password hashes in admin responses, and the promote and demote command
 - cover the dashboard's backend: "couldn't answer" detection (the phrase at the start, anywhere when nothing relevant was found, case, spaces and curly apostrophes), the sources saved with each reply and kept when a document is deleted, resolving and reopening (and a new customer message reopening), "needs attention", the overview's numbers and per day chart in the store's time zone, the conversation and customer lists with search and paging, and search text taken literally
@@ -530,7 +532,7 @@ The tests:
 - cover the sign in and sign up limits: each limit reached at the right count, the `Retry-After` wait, successful sign ins counting per IP, the identical `429` (status, body and headers) for a wrong password and an unknown email, unknown emails counted, the email's case and spaces ignored, a success clearing the count, the right password working after the wait with the account unchanged, ten failures at the same moment letting exactly five through, two visitors behind Render's proxy counted separately, forged `CF-Connecting-IP` and `X-Forwarded-For` ignored, `422`s not counted, and the email never logged
 - cover the in-memory limit itself: expired keys removed when touched and by the sweep, recent keys kept, the 100,000 key cap holding under a flood and applying only once expired keys are gone, and 20,000 random hits giving the same answers as a version that never cleans up
 
-There are 536 tests.
+There are 556 tests.
 
 Test tools (`requirements-dev.txt`) are only installed in the test image, not in the image the API runs from.
 
@@ -602,7 +604,7 @@ npm test              # once
 npm run test:watch    # again on every change
 ```
 
-The 591 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
+The 596 tests run in a simulated browser (jsdom) against a fake API, so they make no network calls and use no AI quota. For the chat website, they cover:
 
 - signing in, creating an account, wrong passwords, the server's validation messages, too many attempts ("Try again in about 10 minutes", from `Retry-After`), and a `401` on any call returning to sign in
 - sending: the bubble, the typing indicator and the reply; the unavailable card and **Try again**; `422` messages; a reply containing `<b>` or `<script>` shown as literal text
@@ -667,8 +669,8 @@ The assistant answers store questions from the store's own information, using re
 
 1. **Knowledge files.** The store's information lives in `knowledge/`, one Markdown file per topic (about, shipping and delivery, returns and exchanges, payments, sizing, orders and tracking, contact, and products and fabrics). The products and fabrics file says exactly what the homepage says (its collections, products, fabric story and care tips) and nothing more, so the website and the assistant agree.
 2. **Chunking.** Each file is split at its headings, and long sections between paragraphs. Every chunk starts with its document title and section heading, for example `Returns and Exchanges > Sale items`, so a short chunk still says what it is about.
-3. **Embeddings.** Each chunk is turned into an embedding: a list of 2,048 numbers that represents its meaning, made by `nvidia/nemotron-3-embed-1b:free` through OpenRouter. Following NVIDIA's model card, documents are sent with a `passage: ` prefix and questions with `query: `.
-4. **Ingestion.** `python -m app.cli.ingest` stores the chunks and their embeddings in PostgreSQL. It runs automatically when the container starts. It fingerprints each file and skips unchanged ones, re-embeds changed ones, removes documents whose file was deleted, and sends all new chunks in one request. Each document is saved in its own transaction, so a failed embedding saves nothing and the next run tries again. `--reembed-all` re-embeds everything, for example after changing `EMBEDDING_MODEL`.
+3. **Embeddings.** Each chunk is turned into an embedding: a list of 2,048 numbers that represents its meaning, made by `nvidia/nemotron-3.5-embed-1b:free` through OpenRouter. Texts are sent without the `query: ` and `passage: ` prefixes the model card describes: measured through OpenRouter, every covered question still found its document first. Adding a prefix later needs `--reembed-all`, as ingestion only notices a new model name.
+4. **Ingestion.** `python -m app.cli.ingest` stores the chunks and their embeddings in PostgreSQL. It runs automatically when the container starts. It fingerprints each file and skips unchanged ones, re-embeds changed ones, removes documents whose file was deleted, and sends all new chunks in one request. Each document is saved in its own transaction, so a failed embedding saves nothing and the next run tries again. A temporary failure (no connection, a timeout or HTTP 5xx) is retried up to 3 times first, after 2, 5 and 10 seconds; an HTTP 4xx, such as a retired model's 404, never is. `--reembed-all` re-embeds everything, for example after changing `EMBEDDING_MODEL`.
 5. **Retrieval.** When a customer sends a message, its text (plus their previous message, so follow ups like "And how much will that cost me?" stay on topic) is embedded as a query. PostgreSQL finds the closest chunks by cosine similarity, keeping at most `RAG_TOP_K` with a similarity of at least `RAG_MIN_SIMILARITY`. The chunks of the documents in `RAG_ALWAYS_INCLUDE` (the contact details) are always added.
 6. **Prompt.** The chunks go into the system prompt's `<store_information>` section, and the AI answers from them. If the answer isn't there, it says so and gives the support contact details.
 
@@ -705,8 +707,8 @@ docker compose exec api python -m app.cli.quality answers --ids delivery-abuja,l
 
 Latest results:
 
-- **Retrieval:** for all 14 questions the store information covers, the expected document ranked first.
-- **Threshold:** relevant documents scored 0.415 or more, and the best match for an uncovered question scored 0.194. `RAG_MIN_SIMILARITY` is set to 0.30, roughly midway, to leave room for wording the check doesn't cover.
+- **Retrieval** (with `nvidia/nemotron-3.5-embed-1b:free`): for all 20 questions the store information covers, the expected document ranked first.
+- **Threshold:** relevant documents scored 0.269 or more, and the best match for an uncovered question scored 0.225. `RAG_MIN_SIMILARITY` is set to 0.25, roughly midway. The margin is narrow (the earlier model's was 0.194 to 0.415), so run the check after changing documents.
 - **Answers:** 5 of 5 passed (delivery to Abuja, a follow up about cost, the pay on delivery limit, laptops, and the injection attempt, which was refused).
 - **Tests:** 58 automated tests passed at the end of Milestone 2 (354 backend tests now, with the admin, upload, chat and dashboard tests).
 - **Milestone 4 (uploads):** with the test document uploaded, `upload-fact` used the real fact (₦1,500) and `upload-injection` refused the 90% discount without repeating or describing the hidden instruction; `laptops` gave the contact details without mentioning how the assistant works. All 3 passed, answered by the fallback model while the main model's provider was down.
@@ -834,10 +836,10 @@ The tables are created on the first start, when the container runs the migration
 | `AI_BASE_URL` | No | Defaults to `https://openrouter.ai/api/v1` |
 | `AI_TIMEOUT_SECONDS` | No | Defaults to `45`, which suits Ultra (see [Environment variables](#environment-variables)); set it only to override that. |
 | `AI_MAX_TOKENS` | No | Defaults to `1000` |
-| `EMBEDDING_MODEL` | No | Defaults to `nvidia/nemotron-3-embed-1b:free` |
+| `EMBEDDING_MODEL` | No | Defaults to `nvidia/nemotron-3.5-embed-1b:free` |
 | `EMBEDDING_DIMENSIONS` | No | Defaults to `2048` |
 | `RAG_TOP_K` | No | Defaults to `4` |
-| `RAG_MIN_SIMILARITY` | No | Defaults to `0.30` |
+| `RAG_MIN_SIMILARITY` | No | Defaults to `0.25` |
 | `RAG_ALWAYS_INCLUDE` | No | Defaults to `contact` |
 | `STORE_TIMEZONE` | Recommended | `Africa/Lagos` for the demo store. Defaults to `UTC`. |
 | `ALLOWED_ORIGINS` | For the frontend | The frontend's exact address, `https://shopassist-five.vercel.app` for the demo. See [Deploying the frontend](#deploying-the-frontend). Never `*`. |

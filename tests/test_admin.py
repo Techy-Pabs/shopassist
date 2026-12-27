@@ -165,7 +165,7 @@ def test_knowledge_documents_flag_stale_embeddings(client, admin, add_document):
     assert docs["old.md"]["chunk_count"] == 1
 
 
-def test_stats_count_everything(client, admin, conversation_id, add_document):
+def test_stats_count_everything(client, admin, working_search, conversation_id, add_document):
     add_document("faq.md", [("FAQ > A", vector(d0=1.0)), ("FAQ > B", vector(d1=1.0))])
 
     stats = client.get("/admin/stats", headers=admin).json()

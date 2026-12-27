@@ -75,8 +75,9 @@ class AdminMessage(BaseModel):
     role: str
     content: str
     created_at: datetime
-    # Assistant replies only: "answered" or "no_info"; None for older replies
-    outcome: Literal["answered", "no_info"] | None
+    # Assistant replies only: "answered", "no_info" or "search_failed" (the
+    # knowledge base couldn't be searched); None for older replies
+    outcome: Literal["answered", "no_info", "search_failed"] | None
     # "Answered from": the documents found for this reply, best match first.
     # Documents included in every reply (the contact details) are left out.
     sources: list[AdminSource]
@@ -196,6 +197,17 @@ class KnowledgeSummary(BaseModel):
     last_updated: datetime | None
 
 
+class KnowledgeSearchHealth(BaseModel):
+    """Whether the assistant could search the knowledge base, over the last 24
+    hours whatever the range, for the dashboard's warning."""
+    failed_replies: int
+    last_failed_at: datetime | None
+    # The latest reply's search failed: it's probably still broken
+    failing: bool
+    # EMBEDDING_MODEL, the first thing to check
+    embedding_model: str
+
+
 class DayCount(BaseModel):
     day: date
     conversations: int
@@ -218,6 +230,7 @@ class AdminStats(BaseModel):
     answered: int
     needs_attention: NeedsAttention
     knowledge: KnowledgeSummary
+    knowledge_search: KnowledgeSearchHealth
     # Customer accounts (guests aren't accounts)
     customers: int
     # One entry per day of the range, oldest first (days with none included)

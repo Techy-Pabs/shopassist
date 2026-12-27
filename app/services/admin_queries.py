@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import Conversation, Document, Message, User
-from app.models.message import OUTCOME_NO_INFO
+from app.models.message import OUTCOME_ANSWERED, OUTCOME_NO_INFO, OUTCOME_SEARCH_FAILED
 from app.models.user import ROLE_CUSTOMER
 
 # Why a conversation needs attention
@@ -153,6 +153,31 @@ def range_bounds(range_name: str, zone: ZoneInfo, now: datetime | None = None) -
     return midnight(since - timedelta(days=days)), midnight(since), midnight(today + timedelta(days=1))
 
 
+# How far back the dashboard looks for failed knowledge base searches
+SEARCH_HEALTH_WINDOW = timedelta(hours=24)
+
+
+def knowledge_search_health(db: Session) -> dict:
+    """Replies in the last 24 hours whose knowledge base search failed, from the
+    saved replies (so a restart doesn't forget them). failing: the latest
+    reply's search failed, so it's probably still broken."""
+    is_failed = Message.outcome == OUTCOME_SEARCH_FAILED
+    failed, last_failed_at, last_reply_at = db.execute(
+        select(
+            func.count().filter(is_failed),
+            func.max(Message.created_at).filter(is_failed),
+            func.max(Message.created_at),
+        ).where(
+            Message.role == "assistant", Message.outcome.is_not(None),
+            Message.created_at >= func.now() - SEARCH_HEALTH_WINDOW,
+        )
+    ).one()
+    return {
+        "failed_replies": failed, "last_failed_at": last_failed_at,
+        "failing": failed > 0 and last_failed_at == last_reply_at, "embedding_model": settings.embedding_model,
+    }
+
+
 def stats(db: Session, range_name: str) -> dict:
     zone = settings.store_zone
     previous_since, since, until = range_bounds(range_name, zone)
@@ -169,12 +194,12 @@ def stats(db: Session, range_name: str) -> dict:
         .where(Conversation.created_at >= previous_since, Conversation.created_at < until)
     ).one()
 
-    # Customer questions, and replies that answered (not "couldn't answer";
-    # replies saved before outcomes existed count as answered)
+    # Customer questions, and replies that answered (not "couldn't answer" or
+    # a failed search; replies saved before outcomes existed count as answered)
     questions, answered = db.execute(
         select(
             func.count().filter(Message.role == "user"),
-            func.count().filter(Message.role == "assistant", Message.outcome.is_distinct_from(OUTCOME_NO_INFO)),
+            func.count().filter(Message.role == "assistant", func.coalesce(Message.outcome, OUTCOME_ANSWERED) == OUTCOME_ANSWERED),
         ).where(Message.created_at >= since, Message.created_at < until)
     ).one()
 
@@ -221,6 +246,7 @@ def stats(db: Session, range_name: str) -> dict:
             "total": unanswered + couldnt_answer, "unanswered": unanswered, "couldnt_answer": couldnt_answer,
         },
         "knowledge": {"documents": documents, "last_updated": last_updated},
+        "knowledge_search": knowledge_search_health(db),
         "customers": customers,
         "per_day": [{"day": day, "conversations": n} for day, n in per_day],
     }

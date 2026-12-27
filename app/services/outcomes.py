@@ -1,4 +1,5 @@
-"""What became of a reply ("answered" or "no_info"), and which documents it used.
+"""What became of a reply ("answered", "no_info" or "search_failed"), and which
+documents it used.
 
 The outcome is a heuristic: a good guess, not a certainty. The prompt asks
 the assistant to begin with NO_INFO_PHRASE when it can't answer, and a model
@@ -8,7 +9,7 @@ models follow formatting instructions unreliably.
 """
 from dataclasses import dataclass
 
-from app.models.message import OUTCOME_ANSWERED, OUTCOME_NO_INFO
+from app.models.message import OUTCOME_ANSWERED, OUTCOME_NO_INFO, OUTCOME_SEARCH_FAILED
 from app.services.prompts import NO_INFO_PHRASE
 from app.services.retrieval import RetrievedChunk
 
@@ -20,10 +21,13 @@ def _normalised(text: str) -> str:
     return text.replace("’", "'").casefold()
 
 
-def detect_outcome(reply: str, store_information: list[RetrievedChunk]) -> str:
-    """"no_info" if the reply begins with the phrase (ignoring case and leading
+def detect_outcome(reply: str, store_information: list[RetrievedChunk], search_failed: bool = False) -> str:
+    """"search_failed" if the knowledge base couldn't be searched, whatever the
+    reply says. Otherwise "no_info" if the reply begins with the phrase (ignoring case and leading
     spaces), or if retrieval found nothing relevant and the phrase appears
     anywhere; otherwise "answered"."""
+    if search_failed:
+        return OUTCOME_SEARCH_FAILED
     text = _normalised(reply).lstrip()
     if text.startswith(_PHRASE):
         return OUTCOME_NO_INFO

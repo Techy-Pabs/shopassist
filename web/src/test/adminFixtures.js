@@ -17,6 +17,7 @@ export function statsBody(overrides = {}) {
     answered: 186,
     needs_attention: { total: 5, couldnt_answer: 3, unanswered: 2 },
     knowledge: { documents: 9, last_updated: '2026-10-26T10:00:00Z' },
+    knowledge_search: { failed_replies: 0, last_failed_at: null, failing: false, embedding_model: 'nvidia/nemotron-3.5-embed-1b:free' },
     customers: 31,
     per_day: [5, 8, 11, 4, 6, 7, 7].map((conversations, i) => ({ day: `2026-10-${22 + i}`, conversations })),
     ...overrides,

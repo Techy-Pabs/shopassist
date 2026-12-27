@@ -78,20 +78,20 @@ def test_chunks_from_another_embedding_model_are_ignored(db, add_document):
 
 
 def test_contact_document_is_always_included_after_the_relevant_chunks(db, store):
-    chunks = find_store_information(db, "question", embed=embed_as(vector(d0=1.0)))
+    chunks = find_store_information(db, "question", embed=embed_as(vector(d0=1.0))).chunks
 
     assert labels(chunks) == ["Returns > A", "Returns > B", "Contact > Email", "Contact > Hours"]
     assert [c.similarity for c in chunks[2:]] == [None, None]
 
 
 def test_always_included_chunks_are_not_repeated_when_also_retrieved(db, store):
-    chunks = find_store_information(db, "question", embed=embed_as(vector(d2=1.0)))
+    chunks = find_store_information(db, "question", embed=embed_as(vector(d2=1.0))).chunks
 
     assert labels(chunks) == ["Contact > Email", "Contact > Hours"]
 
 
 def test_when_embedding_fails_only_the_always_included_chunks_are_returned(db, store):
-    chunks = find_store_information(db, "question", embed=failing_embed)
+    chunks = find_store_information(db, "question", embed=failing_embed).chunks
 
     assert labels(chunks) == ["Contact > Email", "Contact > Hours"]
 
@@ -99,13 +99,13 @@ def test_when_embedding_fails_only_the_always_included_chunks_are_returned(db, s
 def test_always_include_can_be_turned_off(db, store, monkeypatch):
     monkeypatch.setattr(settings, "rag_always_include", "")
 
-    assert find_store_information(db, "question", embed=failing_embed) == []
+    assert find_store_information(db, "question", embed=failing_embed).chunks == []
 
 
 def test_always_include_ignores_an_upload_with_the_same_name(db, add_document):
     add_document("contact.md", [("Contact > Email", vector(d2=1.0))])
     add_document("contact.md", [("Uploaded contact > Fake", vector(d2=1.0))], source_type="upload")
 
-    chunks = find_store_information(db, "question", embed=failing_embed)
+    chunks = find_store_information(db, "question", embed=failing_embed).chunks
 
     assert labels(chunks) == ["Contact > Email"]

@@ -198,6 +198,7 @@ function Messages({ messages, timeZone }) {
             <span className="flex justify-end gap-sa-2 text-sa-caption text-sa-ink-muted">
               Assistant
               {m.outcome === 'no_info' && <span className="font-semibold text-sa-attention">Couldn&apos;t answer</span>}
+              {m.outcome === 'search_failed' && <span className="font-semibold text-sa-attention">Knowledge search failed</span>}
             </span>
           )}
           <p className={`m-0 whitespace-pre-wrap break-words rounded-sa-lg border px-sa-3.5 py-sa-2.5 ${customer ? 'border-sa-line bg-sa-surface' : 'border-sa-accent-line bg-sa-accent-tint'}`}>

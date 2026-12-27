@@ -334,7 +334,8 @@ def answer(question: Message, conversation: Conversation, db: Session) -> Messag
     # Find relevant store information. If the search fails, the reply still
     # goes ahead, with only the always included documents (e.g. contact details).
     search_text = build_search_text([m["content"] for m in history if m["role"] == "user"])
-    store_information = find_store_information(db, search_text)
+    found = find_store_information(db, search_text)
+    store_information = found.chunks
 
     try:
         reply = generate_reply(build_system_prompt(store_information), history)
@@ -351,7 +352,7 @@ def answer(question: Message, conversation: Conversation, db: Session) -> Messag
         conversation_id=conversation.id,
         role="assistant",
         content=reply,
-        outcome=detect_outcome(reply, store_information),
+        outcome=detect_outcome(reply, store_information, found.search_failed),
         sources=[
             MessageSource(document_id=s.document_id, document_name=s.document_name, similarity=s.similarity)
             for s in sources_for(store_information)
